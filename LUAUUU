@@ -348,6 +348,7 @@ local SN = (function()
 		local bubbleBaseScale = 1
 		local uiScaleOverride = nil
 		local isPortraitMode = false
+		local isMobileStack = false
 		local sidebarOpen = true
 		local searchIndex = {}
 		local allTabs = {}
@@ -873,7 +874,8 @@ local SN = (function()
 			ScrollBarImageColor3 = Color3.fromRGB(64, 68, 82),
 			ScrollBarImageTransparency = 0.35,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
-			AutomaticCanvasSize = Enum.AutomaticSize.None,
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
 		}, body)
 		addPad(sideScroll, 10, 14, 10, 10)
 		local sideLay = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sideScroll)
@@ -883,6 +885,7 @@ local SN = (function()
 			clampSideScroll()
 		end
 		sideLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncSideCanvas)
+			sideScroll:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(clampSideScroll)
 
 		local sideDiv = mk("Frame", {
 			Position = UDim2.new(0, 186, 0, 4),
@@ -1054,6 +1057,9 @@ local SN = (function()
 			local isPhone = (minSide <= 520) or (vw < 760)
 			local isTablet = (not isPhone) and (vw <= 1150)
 			isPortraitMode = (vw < vh) and (vw < 760)
+			-- Touch devices need one vertical column even in landscape. Otherwise
+			-- cards forced to column 2 can sit outside the visible mobile page.
+			isMobileStack = UserInputService.TouchEnabled or isPortraitMode
 
 			-- Choose optimal window base dimensions for device
 			if isPortraitMode then
@@ -1100,7 +1106,7 @@ local SN = (function()
 			-- Switch 1-column (Portrait phone) vs 2-column (Landscape/Tablet/PC) dynamically!
 			for _, t in ipairs(allTabs) do
 				if t.applyColMode then
-					t.applyColMode(isPortraitMode)
+					t.applyColMode(isMobileStack)
 					if t.syncCanvas then
 						task.defer(t.syncCanvas)
 						task.delay(0.12, t.syncCanvas)
@@ -1989,7 +1995,8 @@ local SN = (function()
 				ScrollBarImageColor3 = Color3.fromRGB(68, 72, 86),
 				ScrollBarImageTransparency = 0.25,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
-				AutomaticCanvasSize = Enum.AutomaticSize.None,
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				ScrollingDirection = Enum.ScrollingDirection.Y,
 			}, pageCanvas)
 			addPad(page, 12, 18, 12, 12)
 			local clampPageScroll = attachSmoothScroll(page, 84, function() return isWinOpen and pageCanvas.Visible end)
@@ -2019,7 +2026,7 @@ local SN = (function()
 
 			local function syncPageCanvas()
 				local totalH
-				if isPortraitMode then
+				if isMobileStack then
 					local lH = leftLay.AbsoluteContentSize.Y
 					local rH = rightLay.AbsoluteContentSize.Y
 					rightCol.Position = UDim2.new(0, 0, 0, lH + (lH > 0 and 10 or 0))
@@ -2028,6 +2035,18 @@ local SN = (function()
 					rightCol.Position = UDim2.new(0.5, 5, 0, 0)
 					totalH = math.max(leftLay.AbsoluteContentSize.Y, rightLay.AbsoluteContentSize.Y)
 				end
+				-- AutomaticSize can update one frame after a card is created. Include
+				-- the real absolute bounds as a second measurement so the last card is
+				-- always reachable on Android, including after a tab is first opened.
+				local pageY = page.AbsolutePosition.Y
+				local measuredBottom = 0
+				for _, col in ipairs({leftCol, rightCol}) do
+					if col and col.Parent then
+						measuredBottom = math.max(measuredBottom,
+							(col.AbsolutePosition.Y - pageY) + col.AbsoluteSize.Y)
+					end
+				end
+				totalH = math.max(totalH, measuredBottom)
 				colsHolder.Size = UDim2.new(1, 0, 0, totalH + 8)
 				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 34)
 				clampPageScroll()
@@ -2035,10 +2054,12 @@ local SN = (function()
 			leftLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			page:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
+			page:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(clampPageScroll)
+			page:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(function() task.defer(syncPageCanvas) end)
 			pageCanvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
 
-			local function applyColMode(portrait)
-				if portrait then
+			local function applyColMode(stacked)
+				if stacked then
 					leftCol.Size = UDim2.new(1, 0, 0, 0)
 					rightCol.Size = UDim2.new(1, 0, 0, 0)
 				else
@@ -2066,7 +2087,7 @@ local SN = (function()
 				defaultSec = nil,
 			}
 			table.insert(allTabs, tabObj)
-			applyColMode(isPortraitMode)
+			applyColMode(isMobileStack)
 			table.insert(searchIndex, { tab = name, label = "Tab: " .. name, lower = string.lower(name) })
 
 			tBtn.MouseEnter:Connect(function()
@@ -3067,6 +3088,12 @@ local SN = (function()
 					return api
 				end
 
+				-- Let nested AutomaticSize/UIListLayout settle after controls are
+				-- appended. Multiple delayed passes cover Android's slower layout
+				-- timing without adding a permanent per-frame loop.
+				task.delay(0.08, syncPageCanvas)
+				task.delay(0.25, syncPageCanvas)
+				task.delay(0.60, syncPageCanvas)
 				return Sec
 			end
 
