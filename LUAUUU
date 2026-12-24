@@ -69,7 +69,7 @@ local SN = (function()
         ["Christmas"]="FISCHMAS",["Inventory"]="UTILITY",
         ["Fishing"]="FISHING",["Spear"]="FISHING",["Sell"]="FISHING",
         ["Rods"]="PROGRESSION",["Rod Quests"]="PROGRESSION",["Enchant"]="PROGRESSION",
-        ["Totems"]="UTILITY",["Survival"]="UTILITY",["Teleport"]="UTILITY",
+        ["Totems"]="UTILITY",["Survival"]="UTILITY",["Teleport"]="PROGRESSION",
         ["Events"]="FISCHMAS",["Fish Finder"]="UTILITY",["Fun"]="FUN",["Visuals"]="UTILITY",["Info"]="ZLAIX HUB",["Settings"]="UTILITY",
     }
     local GROUP_ORDER={"FISCHMAS","FISHING","PROGRESSION","FUN","UTILITY","ZLAIX HUB"}
@@ -3293,6 +3293,14 @@ local settingsTab = Window:CreateTab({Name="Settings",Icon="settings",Group="UTI
 local spearLoadCard=spearTab:CreateParagraph({Title="Spear",Content="Memuat kontrol spear... Jika modul spear game tidak tersedia, statusnya akan ditampilkan di sini tanpa membuat tab kosong."})
 local funLoadCard=funTab:CreateParagraph({Title="Fun",Content="Memuat rod skin, VFX, animasi, halo, bobber, dan lantern..."})
 local visualsLoadCard=visualsTab:CreateParagraph({Title="Visuals",Content="Memuat pengaturan visual..."})
+local rodsLoadCard=rodTab:CreateParagraph({Title="Rods",Content="Memuat katalog rod dan kontrol equipment..."})
+local questLoadCard=questTab:CreateParagraph({Title="Rod Quests",Content="Memuat rencana quest rod..."})
+local enchantLoadCard=enchantTab:CreateParagraph({Title="Enchant",Content="Memuat altar, relic, dan kontrol enchant..."})
+local eventLoadCard=eventTab:CreateParagraph({Title="Events",Content="Memuat deteksi event dan kontrol kapal..."})
+-- Reserve the first Fishing card before the status label creates its default
+-- card. The actual toggle is attached later without changing its callback.
+local automationCard=fishTab:CreateSection("Automation",1)
+automationCard:CreateParagraph({Title="Auto Fishing",Content="Kontrol utama fishing ada di kartu paling atas. Pengaturan reel, cast, dan diagnosis berada di kartu-kartu berikutnya."})
 local status = fishTab:CreateLabel("Status: siap")
 local cashStat = infoTab:CreateStat({Name="C$",Value=0})
 local levelStat = infoTab:CreateStat({Name="Level",Value=0})
@@ -3878,7 +3886,6 @@ local reelCard=fishTab:CreateSection("Reel Control",2)
 local reelModesCard=fishTab:CreateSection("Reel Modes",2)
 local catchCard=fishTab:CreateSection("Catch Control",2)
 local zoneCard=fishTab:CreateSection("Fishing Zone",1)
-local automationCard=fishTab:CreateSection("Automation",2)
 local diagnosticsCard=fishTab:CreateSection("Diagnostics",2)
 updateFishingSession("Idle",0)
 
@@ -4440,7 +4447,8 @@ do
         end
         showInfo()
     end
-    refreshCatalog()
+    local catalogOk,catalogErr=pcall(refreshCatalog)
+    if not catalogOk then warn("[SN] Katalog teleport belum siap: "..tostring(catalogErr)) end
     tpTab:CreateDropdown({Name="Kategori Tempat",Options={"Semua Tempat","Pulau / Permukaan","Gua / Bawah Tanah","Altar / Temple / Trial","Puncak / Langit","Tempat Khusus"},Default=selectedCategory,Flag="PlaceCategory",Callback=function(v) selectedCategory=v refreshOptions() end})
     tpTab:CreateInput({Name="Cari Tempat",Placeholder="Vertigo, cave, altar, Atlantis...",Default="",Flag="PlaceSearch",Callback=function(v) placeQuery=v refreshOptions() end})
     placeDropdown=tpTab:CreateDropdown({Name="Tujuan Teleport",Options=filteredPlaces(),Default=selectedPlace,Flag="TeleportPlace",Callback=function(v) selectedPlace=v showInfo() end})
@@ -4730,7 +4738,9 @@ local function getRod()
 end
 rodTab:CreateButton({Name="Beli Rod Terpilih",Callback=function() safeCall("Get Rod",function() return withPurchase(getRod) end) end})
 rodTab:CreateParagraph({Title="Quest Rod",Content="Katalog memuat semua rod game. Rod quest dan rod event tetap mengikuti syarat server; tombol menampilkan syarat jika pembelian biasa tidak tersedia."})
-rodDetails()
+local rodDetailsOk,rodDetailsErr=pcall(rodDetails)
+if not rodDetailsOk then warn("[SN] Detail rod belum siap: "..tostring(rodDetailsErr)) end
+if rodsLoadCard then rodsLoadCard:SetContent("Katalog rod siap. Pilih rod, lihat syarat, atau gunakan tombol pembelian/quest di kartu-kartu berikutnya.") end
 
 local questCatalog,questShared,simpleFetch,questProps
 pcall(function()
@@ -6154,10 +6164,18 @@ return function(D,Model)
 end
 
 end)()
+-- The Fischmas guide is optional. An incompatibility in that guide must not
+-- stop Rod Quests, Enchant, Events, Spear, Fun, or the remaining tabs from
+-- building their cards and controls.
+local mountOk,mountErr=pcall(function()
     mount({SN=SN,Window=Window,RS=RS,player=player,alive=alive,CollectionService=CollectionService,library=library,quests=questCatalog,questShared=questShared,moveToBank=moveToBank,zoneDropdown=zoneDropdown,autoFishingToggle=autoFishingToggle},model)
+end)
+if not mountOk then warn("[SN] Fischmas guide tidak tersedia: "..tostring(mountErr)) end
 end
 
-local questStatus=questTab:CreateParagraph({Title="Auto Quest Rod",Content="Pilih rod di tab Rods, lalu periksa rencana quest. Quest event dan kedaluwarsa dilewati."})
+local questPlanCard=questTab:CreateSection("Rod Quest Plan",1)
+local questAutoCard=questTab:CreateSection("Rod Quest Automation",2)
+local questStatus=questPlanCard:CreateParagraph({Title="Auto Quest Rod",Content="Pilih rod di tab Rods, lalu periksa rencana quest. Quest event dan kedaluwarsa dilewati."})
 local function permanentQuest(data)
     return data and not data.ExpiresAt and data.QuestType~="Event" and data.QuestType~="Mastery"
 end
@@ -6338,8 +6356,8 @@ local function startQuestFishing(id,objective)
     if not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
     return true
 end
-questTab:CreateButton({Name="Periksa Rencana Rod Terpilih",Callback=function() safeCall("Quest",showRodQuestPlan) end})
-questTab:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="AutoGetRod",Callback=function(on,active)
+questPlanCard:CreateButton({Name="Periksa Rencana Rod Terpilih",Callback=function() safeCall("Quest",showRodQuestPlan) end})
+questAutoCard:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="AutoGetRod",Callback=function(on,active)
     if not on then questRunning=false return end
     if questRunning then return end
     questRunning=true
@@ -6424,7 +6442,8 @@ questTab:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="
     end
     if alive() then SN.Flags.AutoGetRod:Set(false) end
 end})
-questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
+questPlanCard:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
+if questLoadCard then questLoadCard:SetContent("Rod Quest siap. Rencana quest dan Auto Get Rod dipisah ke kartu terpisah agar mudah dibaca di Android.") end
 
 do
 local itemCatalog=library and library.items or {}
@@ -6509,7 +6528,8 @@ getgenv().SNHubBuyTotem=function(name,amount)
     totemAmount=math.clamp(math.floor(tonumber(amount) or 1),1,100)
     return withPurchase(buyTotem)
 end
-totemDetails()
+local totemDetailsOk,totemDetailsErr=pcall(totemDetails)
+if not totemDetailsOk then warn("[SN] Detail totem belum siap: "..tostring(totemDetailsErr)) end
 end
 
 do
@@ -7119,10 +7139,16 @@ if spearLoadCard then
         and "Kontrol spear siap. Pilih spear, atur target, lalu aktifkan Auto Spear Berulang."
         or "Modul spear game tidak tersedia di sesi ini. Tab tetap aktif dan aman; fitur akan muncul otomatis bila modul game tersedia.")
 end
-local spearStatus=spearTab:CreateLabel("Spear: siap")
-local spearAttempts=spearTab:CreateStat({Name="Percobaan spear",Value=0})
-local spearCompleted=spearTab:CreateStat({Name="Minigame spear selesai",Value=0})
-local spearCycle=spearTab:CreateStat({Name="Siklus spear terakhir",Value=0,Decimals=2,Suffix=" dtk"})
+-- Spear is intentionally split into several cards so mobile users do not
+-- get one oversized card with controls hidden below it.
+local spearStatusCard=spearTab:CreateSection("Spear Status",1)
+local spearTargetCard=spearTab:CreateSection("Spear Target & Equipment",1)
+local spearControlCard=spearTab:CreateSection("Spear Automation",2)
+local spearSafetyCard=spearTab:CreateSection("Spear Movement & Safety",2)
+local spearStatus=spearStatusCard:CreateLabel("Spear: siap")
+local spearAttempts=spearStatusCard:CreateStat({Name="Percobaan spear",Value=0})
+local spearCompleted=spearStatusCard:CreateStat({Name="Minigame spear selesai",Value=0})
+local spearCycle=spearStatusCard:CreateStat({Name="Siklus spear terakhir",Value=0,Decimals=2,Suffix=" dtk"})
 local selectedSpear="Steady Spear"
 local spearAutoTP=true
 local spearSearchRadius=150
@@ -7144,16 +7170,16 @@ local function ownedSpears()
     if #names>0 and not table.find(names,selectedSpear) then selectedSpear=names[1] end
     return names
 end
-local spearDropdown=spearTab:CreateDropdown({Name="Spear Milik Sendiri",Options=ownedSpears(),Default=selectedSpear,Flag="SpearTarget",Callback=function(v) selectedSpear=v end})
-spearTab:CreateButton({Name="Refresh Spear",Callback=function() spearDropdown:Refresh(ownedSpears(),true) end})
-spearTab:CreateToggle({Name="Instant Finish Spear",Default=true,Flag="InstantSpear",Callback=function(on) spearInstant=on end})
-spearTab:CreateSlider({Name="Jeda Finish Spear",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearFinishDelay",Callback=function(n) spearFinishDelay=n end})
-spearTab:CreateSlider({Name="Jeda Target Berikutnya",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearNextTargetDelay",Callback=function(n) spearNextTargetDelay=n end})
-spearTab:CreateToggle({Name="Auto TP ke Air Dekat Ikan",Default=true,Flag="SpearAutoTP",Callback=function(on) spearAutoTP=on end})
-spearTab:CreateToggle({Name="Naik Papan Transparan Setelah Hit",Default=true,Flag="SpearSurfacePlatform",Callback=function(on) spearSurfacePlatformEnabled=on end})
-spearTab:CreateSlider({Name="Radius Cari Ikan",Min=20,Max=500,Default=150,Step=10,Suffix=" studs",Flag="SpearSearchRadius",Callback=function(n) spearSearchRadius=n end})
-spearTab:CreateSlider({Name="Batas Kedalaman Auto Dive",Min=0,Max=200,Default=80,Step=5,Suffix=" studs",Flag="SpearMaxDepth",Callback=function(n) spearMaxDepth=n end})
-spearTab:CreateInput({Name="Filter Nama Ikan",Placeholder="Kosong = semua ikan",Default="",Flag="SpearFishFilter",Callback=function(v) spearQuery=string.lower(v) end})
+local spearDropdown=spearTargetCard:CreateDropdown({Name="Spear Milik Sendiri",Options=ownedSpears(),Default=selectedSpear,Flag="SpearTarget",Callback=function(v) selectedSpear=v end})
+spearTargetCard:CreateButton({Name="Refresh Spear",Callback=function() spearDropdown:Refresh(ownedSpears(),true) end})
+spearControlCard:CreateToggle({Name="Instant Finish Spear",Default=true,Flag="InstantSpear",Callback=function(on) spearInstant=on end})
+spearControlCard:CreateSlider({Name="Jeda Finish Spear",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearFinishDelay",Callback=function(n) spearFinishDelay=n end})
+spearControlCard:CreateSlider({Name="Jeda Target Berikutnya",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearNextTargetDelay",Callback=function(n) spearNextTargetDelay=n end})
+spearSafetyCard:CreateToggle({Name="Auto TP ke Air Dekat Ikan",Default=true,Flag="SpearAutoTP",Callback=function(on) spearAutoTP=on end})
+spearSafetyCard:CreateToggle({Name="Naik Papan Transparan Setelah Hit",Default=true,Flag="SpearSurfacePlatform",Callback=function(on) spearSurfacePlatformEnabled=on end})
+spearSafetyCard:CreateSlider({Name="Radius Cari Ikan",Min=20,Max=500,Default=150,Step=10,Suffix=" studs",Flag="SpearSearchRadius",Callback=function(n) spearSearchRadius=n end})
+spearSafetyCard:CreateSlider({Name="Batas Kedalaman Auto Dive",Min=0,Max=200,Default=80,Step=5,Suffix=" studs",Flag="SpearMaxDepth",Callback=function(n) spearMaxDepth=n end})
+spearTargetCard:CreateInput({Name="Filter Nama Ikan",Placeholder="Kosong = semua ikan",Default="",Flag="SpearFishFilter",Callback=function(v) spearQuery=string.lower(v) end})
 local function equipSelectedSpear()
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -7164,7 +7190,7 @@ local function equipSelectedSpear()
     spearHandler.Select(selectedSpear)
     return c:FindFirstChild(selectedSpear)~=nil,"spear belum terpasang"
 end
-spearTab:CreateButton({Name="Equip Spear",Callback=function() safeCall("Spear",equipSelectedSpear) end})
+spearTargetCard:CreateButton({Name="Equip Spear",Callback=function() safeCall("Spear",equipSelectedSpear) end})
 local function spearWaterLanding(target,range)
     local params=RaycastParams.new()
     params.FilterType=Enum.RaycastFilterType.Include
@@ -7238,7 +7264,7 @@ local function nextSpearTarget(range,blocked)
     end
     return best,bestLanding,bestSurface
 end
-local autoSpearToggle=spearTab:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
+local autoSpearToggle=spearControlCard:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
     spearSerial=spearSerial+1
     if not on then
         spearRunning=false
@@ -7388,7 +7414,7 @@ local autoSpearToggle=spearTab:CreateToggle({Name="Auto Spear Berulang",Default=
 end})
 getgenv().SNHubAutoSpear=autoSpearToggle
 getgenv().SNHubSpearTab=spearTab
-spearTab:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
+spearStatusCard:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
 end
 
 
@@ -7538,6 +7564,8 @@ end})
 end
 
 do
+local enchantPickCard=enchantTab:CreateSection("Enchant Selection",1)
+local enchantActionCard=enchantTab:CreateSection("Enchant Actions",2)
 local relicNames={"Enchant Relic"}
 if library and library.fish then
     for name,data in pairs(library.fish) do
@@ -7558,8 +7586,8 @@ local function altarPoint()
     if core then return Vector3.new(core.Position.X,-805,core.Position.Z) end
     return Vector3.new(1310,-805,-83)
 end
-enchantTab:CreateDropdown({Name="Pilih Relic",Options=relicNames,Default="Enchant Relic",Flag="Relic",Callback=function(v) selectedRelic=v end})
-enchantTab:CreateInput({Name="Target Enchant",Placeholder="Nama enchant yang dicari",Default="",Flag="TargetEnchant",Callback=function(v) wantedEnchant=v end})
+enchantPickCard:CreateDropdown({Name="Pilih Relic",Options=relicNames,Default="Enchant Relic",Flag="Relic",Callback=function(v) selectedRelic=v end})
+enchantPickCard:CreateInput({Name="Target Enchant",Placeholder="Nama enchant yang dicari",Default="",Flag="TargetEnchant",Callback=function(v) wantedEnchant=v end})
 local function currentEnchant()
     local stats=workspace:FindFirstChild("PlayerStats")
     local folder=stats and stats:FindFirstChild(player.Name)
@@ -7592,11 +7620,11 @@ local function enchantOnce()
     setStatus("enchant "..name..": "..tostring(before).." -> "..tostring(after))
     return true
 end
-enchantTab:CreateButton({Name="TP ke Enchant Altar",Callback=function()
+enchantActionCard:CreateButton({Name="TP ke Enchant Altar",Callback=function()
     safeCall("Enchant TP",function() return teleportTo(altarPoint(),-850) end)
 end})
-enchantTab:CreateButton({Name="Enchant Rod Sekali",Callback=function() safeCall("Enchant",enchantOnce) end})
-enchantTab:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant",Callback=function(on,active)
+enchantActionCard:CreateButton({Name="Enchant Rod Sekali",Callback=function() safeCall("Enchant",enchantOnce) end})
+enchantActionCard:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant",Callback=function(on,active)
     if not on then return end
     if wantedEnchant=="" then setStatus("isi Target Enchant dahulu") return end
     local moved=teleportTo(altarPoint(),-850)
@@ -7619,11 +7647,15 @@ enchantTab:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant
         end
     end
 end})
-enchantTab:CreateParagraph({Title="Relic & fish",Content="Relic dipakai untuk enchant rod di altar. Data game tidak memiliki aksi enchant fish di altar; fish dapat di-appraise melalui mekanik lain."})
+enchantPickCard:CreateParagraph({Title="Relic & fish",Content="Relic dipakai untuk enchant rod di altar. Data game tidak memiliki aksi enchant fish di altar; fish dapat di-appraise melalui mekanik lain."})
+if enchantLoadCard then enchantLoadCard:SetContent("Enchant siap. Pilihan relic berada di kartu Selection, sedangkan TP altar dan Auto Enchant berada di kartu Actions.") end
 end
 
 local stopBoat
 do
+local eventStatusCard=eventTab:CreateSection("Event Status",1)
+local eventTargetCard=eventTab:CreateSection("Event Target",1)
+local eventBoatCard=eventTab:CreateSection("Boat & Event Automation",2)
 local eventKeywords={"kraken","scylla","megalodon","orca","whale","moby","leviathan","serpent","shark","turkey"}
 local dynamicEventNames={}
 pcall(function()
@@ -7667,7 +7699,7 @@ pcall(function()
     boatPhysics=require(RS.client.legacyControllers.BoatController.BoatPhysics)
 end)
 if getgenv().SNBoatAutopilotCleanup then pcall(getgenv().SNBoatAutopilotCleanup) end
-local boatStatus=eventTab:CreateLabel("Kapal: siap")
+local boatStatus=eventStatusCard:CreateLabel("Kapal: siap")
 local function eventMatches(zone)
     if not zone:IsA("BasePart") then return false end
     local lower=string.lower(zone.Name)
@@ -7696,8 +7728,8 @@ local function activeEvents()
     table.sort(options)
     return options
 end
-local eventDropdown=eventTab:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
-eventTab:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
+local eventDropdown=eventTargetCard:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
+eventTargetCard:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
 local function pickEvent()
     local folder=getFishingZonesFolder()
     if not folder then return nil end
@@ -7750,8 +7782,8 @@ local function ownedEventBoats()
     table.sort(names)
     return names
 end
-local boatDropdown=eventTab:CreateDropdown({Name="Pilih Kapal Milik Sendiri",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(name) selectedEventBoat=name end})
-eventTab:CreateButton({Name="Refresh Kapal Milik Sendiri",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
+local boatDropdown=eventBoatCard:CreateDropdown({Name="Pilih Kapal Milik Sendiri",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(name) selectedEventBoat=name end})
+eventBoatCard:CreateButton({Name="Refresh Kapal Milik Sendiri",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
 local function spawnFreeBoat()
     if not (boatPhysics and boatSpawnRF) then return false,"sistem kapal belum tersedia" end
     local boat=ownBoat()
@@ -7895,8 +7927,8 @@ local function startBoatEvent(zone)
     pcall(function() player:RequestStreamAroundAsync(zone.Position,5) end)
     return teleportBoatToZone(zone)
 end
-eventTab:CreateButton({Name="Spawn Kapal Gratis / Milik Sendiri",Callback=function() safeCall("Kapal",function() return withPurchase(spawnFreeBoat) end) end})
-eventTab:CreateButton({Name="Duduk di Kapal",Callback=function() safeCall("Kapal",boardBoat) end})
+eventBoatCard:CreateButton({Name="Spawn Kapal Gratis / Milik Sendiri",Callback=function() safeCall("Kapal",function() return withPurchase(spawnFreeBoat) end) end})
+eventBoatCard:CreateButton({Name="Duduk di Kapal",Callback=function() safeCall("Kapal",boardBoat) end})
 local function staticEvent(zone)
     stopBoat()
     local h=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
@@ -7906,7 +7938,7 @@ local function staticEvent(zone)
     followedZone=zone
     return true
 end
-eventTab:CreateButton({Name="Menuju Event Aktif",Callback=function()
+eventBoatCard:CreateButton({Name="Menuju Event Aktif",Callback=function()
     local zone=pickEvent()
     if not zone then setStatus("event belum muncul") return end
     safeCall("Event",function()
@@ -7914,7 +7946,7 @@ eventTab:CreateButton({Name="Menuju Event Aktif",Callback=function()
         return staticEvent(zone)
     end)
 end})
-local autoEventToggle=eventTab:CreateToggle({Name="Auto Event + TP Kapal + Fishing",Default=false,Flag="AutoEvent",Callback=function(on,active)
+local autoEventToggle=eventBoatCard:CreateToggle({Name="Auto Event + TP Kapal + Fishing",Default=false,Flag="AutoEvent",Callback=function(on,active)
     if not on then stopBoat() return end
     local current
     local scanAt=0
@@ -8061,7 +8093,8 @@ getgenv().SNHubGuardBoat={
         player:SetAttribute("SNGuardBoatReturnPosition",nil)
     end,
 }
-eventTab:CreateParagraph({Title="Event Kapal",Content="Pilih kapal yang terdeteksi di inventaris milik sendiri. Zona laut memakai TP kapal; zona bawah tanah mencari tepi darat. Semua zona fishing yang termuat tersedia untuk dipilih. Auto mendeteksi data HuntNames, event game, dan zona baru. Event cuaca tanpa zona tidak memiliki tujuan TP."})
+eventStatusCard:CreateParagraph({Title="Event Kapal",Content="Pilih kapal yang terdeteksi di inventaris milik sendiri. Zona laut memakai TP kapal; zona bawah tanah mencari tepi darat. Semua zona fishing yang termuat tersedia untuk dipilih. Auto mendeteksi data HuntNames, event game, dan zona baru. Event cuaca tanpa zona tidak memiliki tujuan TP."})
+if eventLoadCard then eventLoadCard:SetContent("Event siap. Target event, kapal, dan Auto Event sekarang dipisah menjadi beberapa kartu.") end
 end
 
 
@@ -8071,8 +8104,10 @@ end
 -- Unlocks & visually equips ALL 762 Rod Skins, 49 Halos, 478 Bobbers, 167 Lanterns!
 -- =====================================================
 do
-    local rodSkinSec=funTab:CreateSection("Rod Skin Changer Overhaul",1)
-    local otherSkinSec=funTab:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
+    local rodSkinSec=funTab:CreateSection("Rod Skin Overview",1)
+    local rodSkinControlSec=funTab:CreateSection("Rod Skin Controls",1)
+    local otherSkinSec=funTab:CreateSection("Cosmetic Overview",2)
+    local otherSkinControlSec=funTab:CreateSection("Cosmetic Controls",2)
 
     local dcRef,AssetsMod,RodSkinsMod,RodSkinsEquipMod,CharMod,MonetizationMod,LegacyDataMod,SettingsCtrl,EmitMod
     pcall(function() dcRef=require(RS.client.legacyControllers.DataController) end)
@@ -9013,32 +9048,32 @@ do
         end)
     end))
 
-    rodSkinSec:CreateToggle({Name="Unlock All Rod Skins (Equipment Bag)",Default=false,Flag="FunUnlockAllRodSkins",Callback=function(on)
+    rodSkinControlSec:CreateToggle({Name="Unlock All Rod Skins (Equipment Bag)",Default=false,Flag="FunUnlockAllRodSkins",Callback=function(on)
         local ok,why=setUnlockAllRodSkins(on)
         if not ok then SN:Notify({Title="Rod Skin Changer",Content=tostring(why),Duration=4}) end
     end})
     local skinDropdown
-    rodSkinSec:CreateDropdown({Name="Pilih Rod (Semua "..(#allRodsList-1).." Rod)",Options=allRodsList,Default="Rod Sedang Dipakai (Auto)",Flag="FunSkinRod",Callback=function(v)
+    rodSkinControlSec:CreateDropdown({Name="Pilih Rod (Semua "..(#allRodsList-1).." Rod)",Options=allRodsList,Default="Rod Sedang Dipakai (Auto)",Flag="FunSkinRod",Callback=function(v)
         S.rod=v
         if S.filterRod and skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    rodSkinSec:CreateInput({Name="Cari Nama Skin / Rod",Placeholder="Contoh: Azure Phoenix, Seraphic...",Default="",Flag="FunSkinSearch",Callback=function(v)
+    rodSkinControlSec:CreateInput({Name="Cari Nama Skin / Rod",Placeholder="Contoh: Azure Phoenix, Seraphic...",Default="",Flag="FunSkinSearch",Callback=function(v)
         S.query=tostring(v or "")
         if skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    rodSkinSec:CreateToggle({Name="Filter Skin Khusus Rod Ini",Default=false,Flag="FunSkinFilterRod",Callback=function(on)
+    rodSkinControlSec:CreateToggle({Name="Filter Skin Khusus Rod Ini",Default=false,Flag="FunSkinFilterRod",Callback=function(on)
         S.filterRod=on
         if skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    skinDropdown=rodSkinSec:CreateDropdown({Name="Pilih Skin ("..#allSkinsList.." Skin)",Options=filteredSkinsForUI(),Default=S.skin,Flag="FunRodSkinPick",Callback=function(v)
+    skinDropdown=rodSkinControlSec:CreateDropdown({Name="Pilih Skin ("..#allSkinsList.." Skin)",Options=filteredSkinsForUI(),Default=S.skin,Flag="FunRodSkinPick",Callback=function(v)
         S.skin=v
     end})
-    rodSkinSec:CreateButton({Name="Terapkan Skin ke Rod (Visual 3D + VFX + Simpan Per-Rod)",Callback=function()
+    rodSkinControlSec:CreateButton({Name="Terapkan Skin ke Rod (Visual 3D + VFX + Simpan Per-Rod)",Callback=function()
         local rn=currentActiveRodName()
         local ok,why=applySkinToRod(rn,S.skin)
         SN:Notify({Title="Rod Skin Changer",Content=ok and ("Skin "..S.skin.." aktif pada "..tostring(rn).."!") or tostring(why),Duration=5})
     end})
-    rodSkinSec:CreateButton({Name="Reset Skin Rod Ini ke Default",Callback=function()
+    rodSkinControlSec:CreateButton({Name="Reset Skin Rod Ini ke Default",Callback=function()
         local rn=currentActiveRodName()
         if rn then S.savedRodSkins[rn]=nil applySkinToRod(rn,"Default") end
         SN:Notify({Title="Rod Skin Changer",Content="Skin "..tostring(rn or "rod").." direset ke Default.",Duration=4})
@@ -9212,21 +9247,21 @@ do
         end
     end
 
-    otherSkinSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=setUnlockAllCosmetics})
-    otherSkinSec:CreateDropdown({Name="Pilih Bobber ("..#allBobbers..")",Options=allBobbers,Default=S.chosenBobber,Flag="FunBobberPick",Callback=function(v) S.chosenBobber=v end})
-    otherSkinSec:CreateButton({Name="Equip Bobber Terpilih (Visual 3D + VFX)",Callback=function()
+    otherSkinControlSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=setUnlockAllCosmetics})
+    otherSkinControlSec:CreateDropdown({Name="Pilih Bobber ("..#allBobbers..")",Options=allBobbers,Default=S.chosenBobber,Flag="FunBobberPick",Callback=function(v) S.chosenBobber=v end})
+    otherSkinControlSec:CreateButton({Name="Equip Bobber Terpilih (Visual 3D + VFX)",Callback=function()
         if S.chosenBobber=="" then return end
         applyVisualBobber(S.chosenBobber)
         SN:Notify({Title="Bobber Changer",Content="Bobber 3D aktif: "..S.chosenBobber.." (lempar pancing untuk melihat 3D + VFX!)",Duration=5})
     end})
-    otherSkinSec:CreateDropdown({Name="Pilih Halo ("..#allHalos..")",Options=allHalos,Default=S.chosenHalo,Flag="FunHaloPick",Callback=function(v) S.chosenHalo=v end})
-    otherSkinSec:CreateButton({Name="Equip Halo Terpilih (Visual 3D + Warna)",Callback=function()
+    otherSkinControlSec:CreateDropdown({Name="Pilih Halo ("..#allHalos..")",Options=allHalos,Default=S.chosenHalo,Flag="FunHaloPick",Callback=function(v) S.chosenHalo=v end})
+    otherSkinControlSec:CreateButton({Name="Equip Halo Terpilih (Visual 3D + Warna)",Callback=function()
         if S.chosenHalo=="" then return end
         applyVisualHalo(S.chosenHalo)
         SN:Notify({Title="Halo Changer",Content="Halo 3D terpasang di kepala: "..S.chosenHalo,Duration=4})
     end})
-    otherSkinSec:CreateDropdown({Name="Pilih Lantern ("..#allLanterns..")",Options=allLanterns,Default=S.chosenLantern,Flag="FunLanternPick",Callback=function(v) S.chosenLantern=v end})
-    otherSkinSec:CreateButton({Name="Equip Lantern Terpilih (Visual 3D + Cahaya)",Callback=function()
+    otherSkinControlSec:CreateDropdown({Name="Pilih Lantern ("..#allLanterns..")",Options=allLanterns,Default=S.chosenLantern,Flag="FunLanternPick",Callback=function(v) S.chosenLantern=v end})
+    otherSkinControlSec:CreateButton({Name="Equip Lantern Terpilih (Visual 3D + Cahaya)",Callback=function()
         if S.chosenLantern=="" then return end
         applyVisualLantern(S.chosenLantern)
         SN:Notify({Title="Lantern Changer",Content="Lantern 3D terpasang: "..S.chosenLantern,Duration=4})
