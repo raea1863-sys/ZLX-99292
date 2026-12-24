@@ -9285,7 +9285,6 @@ local moduleOk,moduleErr=pcall(function()
         pcall(setUnlockAllRodSkins,false)
         pcall(setUnlockAllCosmetics,false)
     end
-end
 markInitStatus("Fun", "Fitur Fun dan skin changer sudah dimuat.")
 end)
 if not moduleOk then
