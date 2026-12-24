@@ -1,4 +1,3 @@
-if false then
 local SN = (function()
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
@@ -70,7 +69,7 @@ local SN = (function()
         ["Christmas"]="FISCHMAS",["Inventory"]="UTILITY",
         ["Fishing"]="FISHING",["Spear"]="FISHING",["Sell"]="FISHING",
         ["Rods"]="PROGRESSION",["Rod Quests"]="PROGRESSION",["Enchant"]="PROGRESSION",
-        ["Totems"]="UTILITY",["Survival"]="UTILITY",["Teleport"]="PROGRESSION",
+        ["Totems"]="UTILITY",["Survival"]="UTILITY",["Teleport"]="UTILITY",
         ["Events"]="FISCHMAS",["Fish Finder"]="UTILITY",["Fun"]="FUN",["Visuals"]="UTILITY",["Info"]="ZLAIX HUB",["Settings"]="UTILITY",
     }
     local GROUP_ORDER={"FISCHMAS","FISHING","PROGRESSION","FUN","UTILITY","ZLAIX HUB"}
@@ -164,15 +163,31 @@ local SN = (function()
 	end
 
 	local function getGuiParent()
+		local function canParentGui(parent)
+			if not parent then return false end
+			local ok, probe = pcall(function()
+				local folder = Instance.new("Folder")
+				folder.Name = "SNGuiParentProbe"
+				folder.Parent = parent
+				return folder
+			end)
+			if ok and probe then
+				pcall(function() probe:Destroy() end)
+				return true
+			end
+			return false
+		end
 		if type(gethui) == "function" then
 			local ok, h = pcall(gethui)
-			if ok and h then return h end
+			if ok and canParentGui(h) then return h end
 		end
-		local okC = pcall(function() return CoreGui.Name end)
-		if okC and (not RunService:IsStudio()) then
+		local okStudio, isStudio = pcall(function() return RunService:IsStudio() end)
+		if (not okStudio or not isStudio) and canParentGui(CoreGui) then
 			return CoreGui
 		end
-		return lp:WaitForChild("PlayerGui")
+		local playerGui = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10)
+		if canParentGui(playerGui) then return playerGui end
+		return playerGui or lp
 	end
 
 	local toastHolder = nil
@@ -349,7 +364,6 @@ local SN = (function()
 		local bubbleBaseScale = 1
 		local uiScaleOverride = nil
 		local isPortraitMode = false
-		local isMobileStack = false
 		local sidebarOpen = true
 		local searchIndex = {}
 		local allTabs = {}
@@ -411,21 +425,7 @@ local SN = (function()
 		local function attachSmoothScroll(sf, stepPx, isVisFn)
 			local state = { target = 0, active = false, hovered = false }
 			smoothTargets[sf] = state
-			-- Native touch scrolling is more reliable on Android/iOS than a custom
-			-- drag loop competing with child TextButtons. Keep custom wheel scrolling
-			-- for desktop, but let touch devices use Roblox's native ScrollingFrame.
-			local nativeTouch = UserInputService.TouchEnabled
-			sf.Active = true
-			sf.ScrollingEnabled = nativeTouch
-			sf.ClipsDescendants = true
-			if nativeTouch then
-				return function()
-					local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
-					if sf.CanvasPosition.Y > maxY then
-						sf.CanvasPosition = Vector2.new(0, maxY)
-					end
-				end
-			end
+			sf.ScrollingEnabled = false
 			sf.MouseEnter:Connect(function() state.hovered = true end)
 			sf.MouseLeave:Connect(function() state.hovered = false end)
 			local touchActive = false
@@ -867,7 +867,6 @@ local SN = (function()
 		-- Left Sidebar (186px, FULLY TRANSPARENT so bottom-left corner stays 100% rounded!)
 		local sideScroll = mk("ScrollingFrame", {
 			Name = "Sidebar",
-			Active = true,
 			Size = UDim2.new(0, 186, 1, 0),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
@@ -875,8 +874,7 @@ local SN = (function()
 			ScrollBarImageColor3 = Color3.fromRGB(64, 68, 82),
 			ScrollBarImageTransparency = 0.35,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
-			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollingDirection = Enum.ScrollingDirection.Y,
+			AutomaticCanvasSize = Enum.AutomaticSize.None,
 		}, body)
 		addPad(sideScroll, 10, 14, 10, 10)
 		local sideLay = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sideScroll)
@@ -886,7 +884,6 @@ local SN = (function()
 			clampSideScroll()
 		end
 		sideLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncSideCanvas)
-			sideScroll:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(clampSideScroll)
 
 		local sideDiv = mk("Frame", {
 			Position = UDim2.new(0, 186, 0, 4),
@@ -1058,9 +1055,6 @@ local SN = (function()
 			local isPhone = (minSide <= 520) or (vw < 760)
 			local isTablet = (not isPhone) and (vw <= 1150)
 			isPortraitMode = (vw < vh) and (vw < 760)
-			-- Touch devices need one vertical column even in landscape. Otherwise
-			-- cards forced to column 2 can sit outside the visible mobile page.
-			isMobileStack = UserInputService.TouchEnabled or isPortraitMode
 
 			-- Choose optimal window base dimensions for device
 			if isPortraitMode then
@@ -1106,14 +1100,7 @@ local SN = (function()
 
 			-- Switch 1-column (Portrait phone) vs 2-column (Landscape/Tablet/PC) dynamically!
 			for _, t in ipairs(allTabs) do
-				if t.applyColMode then
-					t.applyColMode(isMobileStack)
-					if t.syncCanvas then
-						task.defer(t.syncCanvas)
-						task.delay(0.12, t.syncCanvas)
-						task.delay(0.30, t.syncCanvas)
-					end
-				end
+				if t.applyColMode then t.applyColMode(isPortraitMode) end
 			end
 		end
 
@@ -1901,16 +1888,9 @@ local SN = (function()
 				end
 			end
 			activeTab = tabObj
-			-- Make the page visible before measuring it. This is important on
-			-- Android where hidden CanvasGroups can report a zero layout size.
-			tabObj.pageCanvas.Visible = true
-			if tabObj.syncCanvas then
-				tabObj.syncCanvas()
-				task.defer(tabObj.syncCanvas)
-				task.delay(0.10, tabObj.syncCanvas)
-				task.delay(0.30, tabObj.syncCanvas)
-			end
+			if tabObj.syncCanvas then task.defer(tabObj.syncCanvas) end
 			-- Silky Fade-In + Upward Slide Page Transition!
+			tabObj.pageCanvas.Visible = true
 			tabObj.pageCanvas.GroupTransparency = 1
 			tabObj.pageCanvas.Position = UDim2.new(0, 0, 0, 10)
 			tw(tabObj.pageCanvas, 0.24, { GroupTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
@@ -1982,13 +1962,11 @@ local SN = (function()
 				BackgroundTransparency = 1,
 				GroupTransparency = 0,
 				Visible = false,
-				ClipsDescendants = true,
 			}, contentHost)
 
 			-- Page Container with 2-COLUMN MASONRY + SILKY SMOOTH SCROLL!
 			local page = mk("ScrollingFrame", {
 				Name = "Page_" .. name,
-				Active = true,
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
@@ -1996,8 +1974,7 @@ local SN = (function()
 				ScrollBarImageColor3 = Color3.fromRGB(68, 72, 86),
 				ScrollBarImageTransparency = 0.25,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
-				AutomaticCanvasSize = Enum.AutomaticSize.Y,
-				ScrollingDirection = Enum.ScrollingDirection.Y,
+				AutomaticCanvasSize = Enum.AutomaticSize.None,
 			}, pageCanvas)
 			addPad(page, 12, 18, 12, 12)
 			local clampPageScroll = attachSmoothScroll(page, 84, function() return isWinOpen and pageCanvas.Visible end)
@@ -2027,7 +2004,7 @@ local SN = (function()
 
 			local function syncPageCanvas()
 				local totalH
-				if isMobileStack then
+				if isPortraitMode then
 					local lH = leftLay.AbsoluteContentSize.Y
 					local rH = rightLay.AbsoluteContentSize.Y
 					rightCol.Position = UDim2.new(0, 0, 0, lH + (lH > 0 and 10 or 0))
@@ -2036,31 +2013,15 @@ local SN = (function()
 					rightCol.Position = UDim2.new(0.5, 5, 0, 0)
 					totalH = math.max(leftLay.AbsoluteContentSize.Y, rightLay.AbsoluteContentSize.Y)
 				end
-				-- AutomaticSize can update one frame after a card is created. Include
-				-- the real absolute bounds as a second measurement so the last card is
-				-- always reachable on Android, including after a tab is first opened.
-				local pageY = page.AbsolutePosition.Y
-				local measuredBottom = 0
-				for _, col in ipairs({leftCol, rightCol}) do
-					if col and col.Parent then
-						measuredBottom = math.max(measuredBottom,
-							(col.AbsolutePosition.Y - pageY) + col.AbsoluteSize.Y)
-					end
-				end
-				totalH = math.max(totalH, measuredBottom)
 				colsHolder.Size = UDim2.new(1, 0, 0, totalH + 8)
 				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 34)
 				clampPageScroll()
 			end
 			leftLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
-			page:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
-			page:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(clampPageScroll)
-			page:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(function() task.defer(syncPageCanvas) end)
-			pageCanvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
 
-			local function applyColMode(stacked)
-				if stacked then
+			local function applyColMode(portrait)
+				if portrait then
 					leftCol.Size = UDim2.new(1, 0, 0, 0)
 					rightCol.Size = UDim2.new(1, 0, 0, 0)
 				else
@@ -2088,7 +2049,7 @@ local SN = (function()
 				defaultSec = nil,
 			}
 			table.insert(allTabs, tabObj)
-			applyColMode(isMobileStack)
+			applyColMode(isPortraitMode)
 			table.insert(searchIndex, { tab = name, label = "Tab: " .. name, lower = string.lower(name) })
 
 			tBtn.MouseEnter:Connect(function()
@@ -3089,12 +3050,6 @@ local SN = (function()
 					return api
 				end
 
-				-- Let nested AutomaticSize/UIListLayout settle after controls are
-				-- appended. Multiple delayed passes cover Android's slower layout
-				-- timing without adding a permanent per-frame loop.
-				task.delay(0.08, syncPageCanvas)
-				task.delay(0.25, syncPageCanvas)
-				task.delay(0.60, syncPageCanvas)
 				return Sec
 			end
 
@@ -3252,458 +3207,8 @@ local SN = (function()
 
 	return Lib
 end)()
-end
 
--- WindUI adapter for Fisch. The gameplay code below keeps its existing
--- SN/Window/Tab/Section contract, while every visible control is created by
--- WindUI. The local WindUI folder was used as the API reference; Roblox cannot
--- read a Windows path at runtime, so the published dist build is fetched here.
-local SN = (function()
-    local HttpService = game:GetService("HttpService")
-    local compiler = loadstring or load
-    if type(compiler) ~= "function" then
-        error("WindUI membutuhkan loadstring/load.")
-    end
-
-    local function loadWindUI()
-        local urls = {
-            "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-            "https://raw.githubusercontent.com/Footagesus/WindUI/refs/heads/main/dist/main.lua",
-        }
-        local lastError = "WindUI tidak dapat dimuat."
-        for _, url in ipairs(urls) do
-            local okGet, source = pcall(function() return game:HttpGet(url) end)
-            if okGet and type(source) == "string" and #source > 10000 then
-                local okCompile, chunk = pcall(compiler, source)
-                if okCompile and type(chunk) == "function" then
-                    local okRun, library = pcall(chunk)
-                    if okRun and type(library) == "table" and type(library.CreateWindow) == "function" then
-                        return library
-                    end
-                    lastError = tostring(library)
-                else
-                    lastError = tostring(chunk)
-                end
-            elseif not okGet then
-                lastError = tostring(source)
-            end
-        end
-        error("WindUI gagal dimuat: " .. tostring(lastError))
-    end
-
-    local WindUI = loadWindUI()
-    local SN = { Flags = {}, Themes = { Midnight = "Dark" }, WindUI = WindUI }
-    local configFolder = "ZlaixFischWindUI"
-    local autoLoadFile = configFolder .. "/_autoload.txt"
-    local tabsByName = {}
-    local windowRef
-
-    local function ensureFolder()
-        if type(isfolder) == "function" and type(makefolder) == "function" then
-            pcall(function() if not isfolder(configFolder) then makefolder(configFolder) end end)
-        end
-    end
-
-    local function cleanProfile(name)
-        name = tostring(name or "default"):gsub("[^%w_%-]", "")
-        return name ~= "" and name or "default"
-    end
-
-    local function currentAutoLoad()
-        if type(readfile) ~= "function" then return nil end
-        local pathExists = true
-        if type(isfile) == "function" then
-            local ok, exists = pcall(isfile, autoLoadFile)
-            pathExists = ok and exists
-        end
-        if not pathExists then return nil end
-        local ok, raw = pcall(readfile, autoLoadFile)
-        if not ok or type(raw) ~= "string" then return nil end
-        raw = raw:gsub("^%s+", ""):gsub("%s+$", "")
-        return raw ~= "" and raw or nil
-    end
-
-    local function setAutoLoad(name)
-        if type(writefile) ~= "function" then return false end
-        ensureFolder()
-        return pcall(writefile, autoLoadFile, cleanProfile(name))
-    end
-
-    local function removeAutoLoad()
-        if type(delfile) == "function" and type(isfile) == "function" then
-            local ok, exists = pcall(isfile, autoLoadFile)
-            if ok and exists then return pcall(delfile, autoLoadFile) end
-        end
-        if type(writefile) == "function" then
-            ensureFolder()
-            return pcall(writefile, autoLoadFile, "")
-        end
-        return false
-    end
-
-    local function serializeValue(value)
-        if typeof(value) == "Color3" then
-            return { __color3 = true, r = value.R, g = value.G, b = value.B }
-        end
-        if type(value) == "table" then
-            local copy = {}
-            for k, v in pairs(value) do copy[k] = serializeValue(v) end
-            return copy
-        end
-        return value
-    end
-
-    local function deserializeValue(value)
-        if type(value) == "table" and value.__color3 then
-            return Color3.new(value.r or 1, value.g or 1, value.b or 1)
-        end
-        if type(value) == "table" then
-            local copy = {}
-            for k, v in pairs(value) do copy[k] = deserializeValue(v) end
-            return copy
-        end
-        return value
-    end
-
-    local function saveConfig(name)
-        if type(writefile) ~= "function" then return false end
-        ensureFolder()
-        local values = {}
-        for flag, object in pairs(SN.Flags) do
-            if object and type(object.Get) == "function" then
-                local ok, value = pcall(object.Get, object)
-                if ok and value ~= nil then values[flag] = serializeValue(value) end
-            end
-        end
-        local okEncode, raw = pcall(HttpService.JSONEncode, HttpService, values)
-        if not okEncode then return false end
-        return pcall(writefile, configFolder .. "/" .. cleanProfile(name) .. ".json", raw)
-    end
-
-    local function loadConfig(name)
-        if type(readfile) ~= "function" then return false end
-        local path = configFolder .. "/" .. cleanProfile(name) .. ".json"
-        if type(isfile) == "function" then
-            local ok, exists = pcall(isfile, path)
-            if not ok or not exists then return false end
-        end
-        local okRead, raw = pcall(readfile, path)
-        if not okRead or type(raw) ~= "string" or raw == "" then return false end
-        local okDecode, values = pcall(HttpService.JSONDecode, HttpService, raw)
-        if not okDecode or type(values) ~= "table" then return false end
-        for flag, value in pairs(values) do
-            local object = SN.Flags[flag]
-            if object and type(object.Set) == "function" then
-                pcall(object.Set, object, deserializeValue(value))
-            end
-        end
-        return true
-    end
-
-    function SN:Notify(opts)
-        opts = opts or {}
-        local ok = pcall(function()
-            WindUI:Notify({
-                Title = tostring(opts.Title or "Zlaix Hub"),
-                Content = tostring(opts.Content or ""),
-                Duration = tonumber(opts.Duration) or 4,
-                Icon = opts.Icon or "info",
-            })
-        end)
-        if not ok then warn("[Zlaix WindUI] " .. tostring(opts.Content or "")) end
-    end
-
-    local function wrapParagraph(element, titleMode)
-        local api = { _raw = element }
-        function api:SetContent(_, value)
-            if element and type(element.SetDesc) == "function" then element:SetDesc(tostring(value or "")) end
-        end
-        function api:SetText(_, value)
-            if titleMode and element and type(element.SetTitle) == "function" then
-                element:SetTitle(tostring(value or ""))
-            elseif element and type(element.SetDesc) == "function" then
-                element:SetDesc(tostring(value or ""))
-            end
-        end
-        function api:Set(_, value) api:SetText(value) end
-        function api:Destroy() if element and type(element.Destroy) == "function" then element:Destroy() end end
-        return api
-    end
-
-    local function formatStat(value, opts)
-        local prefix = tostring(opts.Prefix or "")
-        local suffix = tostring(opts.Suffix or "")
-        if type(value) == "number" and opts.Decimals then
-            return prefix .. string.format("%." .. tostring(opts.Decimals) .. "f", value) .. suffix
-        end
-        return prefix .. tostring(value or 0) .. suffix
-    end
-
-    local function makeSectionAdapter(rawSection)
-        local section = { _raw = rawSection }
-
-        function section:CreateParagraph(opts)
-            opts = opts or {}
-            local raw = rawSection:Paragraph({Title = tostring(opts.Title or ""), Desc = tostring(opts.Content or opts.Desc or "")})
-            return wrapParagraph(raw, false)
-        end
-
-        function section:CreateLabel(text)
-            local raw = rawSection:Paragraph({Title = tostring(text or ""), Desc = ""})
-            return wrapParagraph(raw, true)
-        end
-
-        function section:CreateStat(opts)
-            opts = opts or {}
-            local raw = rawSection:Paragraph({Title = tostring(opts.Name or "Stat"), Desc = formatStat(opts.Value, opts)})
-            local api = wrapParagraph(raw, false)
-            function api:Set(_, value) api:SetContent(formatStat(value, opts)) end
-            return api
-        end
-
-        function section:CreateProgress(opts)
-            opts = opts or {}
-            local maximum = tonumber(opts.Max) or 100
-            local raw = rawSection:ProgressBar({
-                Title = tostring(opts.Name or "Progress"),
-                Value = {Min = 0, Max = maximum, Default = tonumber(opts.Value) or 0},
-                DisplayMode = "Percent",
-                ShowValue = true,
-                Animate = true,
-            })
-            local api = { _raw = raw }
-            function api:Set(_, value) if raw and raw.Set then raw:Set(tonumber(value) or 0) end end
-            function api:Get() return raw and raw.Get and raw:Get() or 0 end
-            function api:SetMax(_, value)
-                maximum = math.max(1, tonumber(value) or maximum)
-                if raw and raw.SetRange then raw:SetRange(0, maximum) end
-            end
-            return api
-        end
-
-        function section:CreateButton(opts)
-            opts = opts or {}
-            return rawSection:Button({Title = tostring(opts.Name or "Button"), Icon = opts.Icon or "mouse-pointer-click", Callback = opts.Callback})
-        end
-
-        function section:CreateToggle(opts)
-            opts = opts or {}
-            local state = opts.Default == true
-            local token = 0
-            local suppress = false
-            local raw
-            local function fire(value)
-                state = value == true
-                if suppress or type(opts.Callback) ~= "function" then return end
-                token = token + 1
-                local myToken = token
-                task.spawn(function()
-                    local ok, err = pcall(opts.Callback, state, function()
-                        return state and token == myToken
-                    end)
-                    if not ok then SN:Notify({Title = "Fitur berhenti", Content = tostring(opts.Name or "Toggle") .. ": " .. tostring(err), Duration = 6}) end
-                end)
-            end
-            raw = rawSection:Toggle({Title = tostring(opts.Name or "Toggle"), Desc = opts.Desc, Value = state, Flag = opts.Flag, Callback = fire})
-            local api = { _raw = raw }
-            function api:Get() return state end
-            function api:Set(_, value, silent)
-                state = value == true
-                token = token + 1
-                suppress = true
-                if raw and raw.Set then pcall(raw.Set, raw, state, false, true) end
-                suppress = false
-                if not silent then fire(state) end
-            end
-            if opts.Flag then SN.Flags[opts.Flag] = api end
-            return api
-        end
-
-        function section:CreateSlider(opts)
-            opts = opts or {}
-            local value = tonumber(opts.Default) or tonumber(opts.Min) or 0
-            local suppress = false
-            local function onValue(v)
-                value = tonumber(v) or value
-                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            local raw = rawSection:Slider({
-                Title = tostring(opts.Name or "Slider"), Desc = opts.Desc or (opts.Suffix and ("Unit: " .. tostring(opts.Suffix)) or nil),
-                Value = {Min = tonumber(opts.Min) or 0, Max = tonumber(opts.Max) or 100, Default = value},
-                Step = tonumber(opts.Step) or 1, IsTextbox = true, Callback = onValue, Flag = opts.Flag,
-            })
-            local api = { _raw = raw }
-            function api:Get() return value end
-            function api:Set(_, v, silent)
-                suppress = true
-                if raw and raw.Set then pcall(raw.Set, raw, tonumber(v) or value) end
-                suppress = false
-                value = tonumber(v) or value
-                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            if opts.Flag then SN.Flags[opts.Flag] = api end
-            return api
-        end
-
-        function section:CreateInput(opts)
-            opts = opts or {}
-            local value = tostring(opts.Default or "")
-            local suppress = false
-            local function onValue(v)
-                value = tostring(v or "")
-                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            local raw = rawSection:Input({Title = tostring(opts.Name or "Input"), Desc = opts.Desc, Placeholder = opts.Placeholder or "", Value = value, Callback = onValue, Flag = opts.Flag})
-            local api = { _raw = raw }
-            function api:Get() return value end
-            function api:Set(_, v, silent)
-                suppress = true
-                if raw and raw.Set then pcall(raw.Set, raw, tostring(v or "")) end
-                suppress = false
-                value = tostring(v or "")
-                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            if opts.Flag then SN.Flags[opts.Flag] = api end
-            return api
-        end
-
-        function section:CreateDropdown(opts)
-            opts = opts or {}
-            local options = opts.Options or {}
-            local value = opts.Default
-            local suppress = false
-            local function onValue(v)
-                value = v
-                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, v) end
-            end
-            local raw = rawSection:Dropdown({Title = tostring(opts.Name or "Dropdown"), Desc = opts.Desc, Values = options, Value = value, AllowNone = opts.AllowNone, Callback = onValue, Flag = opts.Flag, SearchBarEnabled = true})
-            local api = { _raw = raw }
-            function api:Get() return value end
-            function api:Set(_, v, silent)
-                value = v
-                suppress = true
-                if raw and raw.Select then pcall(raw.Select, raw, v) end
-                suppress = false
-                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            function api:Refresh(newOptions, keepSelection)
-                options = newOptions or {}
-                if raw and raw.Refresh then pcall(raw.Refresh, raw, options) end
-                if not keepSelection or not table.find(options, value) then value = options[1] end
-            end
-            if opts.Flag then SN.Flags[opts.Flag] = api end
-            return api
-        end
-
-        function section:CreateColorPicker(opts)
-            opts = opts or {}
-            local value = opts.Default or Color3.new(1, 1, 1)
-            local suppress = false
-            local raw = rawSection:Colorpicker({Title = tostring(opts.Name or "Color"), Default = value, Callback = function(c)
-                value = c
-                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, c) end
-            end, Flag = opts.Flag})
-            local api = { _raw = raw }
-            function api:Get() return value end
-            function api:Set(_, v, silent)
-                value = v
-                suppress = silent == true
-                if raw and raw.Set then pcall(raw.Set, raw, v) end
-                suppress = false
-                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
-            end
-            if opts.Flag then SN.Flags[opts.Flag] = api end
-            return api
-        end
-
-        function section:CreateDivider() return rawSection:Divider() end
-        return section
-    end
-
-    function SN:CreateWindow(opts)
-        opts = opts or {}
-        configFolder = tostring(opts.ConfigFolder or configFolder)
-        autoLoadFile = configFolder .. "/_autoload.txt"
-        local rawWindow = WindUI:CreateWindow({
-            Title = opts.Title or "Zlaix Hub",
-            Author = "Zlaix Hub",
-            Icon = "fish",
-            Theme = "Dark",
-            Folder = configFolder,
-            ToggleKey = opts.ToggleKey or Enum.KeyCode.RightShift,
-            NewElements = true,
-            ScrollBarEnabled = true,
-            HideSearchBar = false,
-            Resizable = true,
-            Size = UDim2.fromOffset(680, 500),
-        })
-        if type(opts.OnClose) == "function" and rawWindow.OnClose then rawWindow:OnClose(opts.OnClose) end
-        windowRef = rawWindow
-        local wrapper = { _raw = rawWindow }
-
-        function wrapper:CreateTab(tabOpts)
-            tabOpts = tabOpts or {}
-            local name = tostring(tabOpts.Name or "Tab")
-            local rawTab = rawWindow:Tab({Title = name, Icon = tabOpts.Icon})
-            local tab = { _raw = rawTab }
-            local defaultSection
-            function tab:CreateSection(title)
-                local rawSection = rawTab:Section({Title = tostring(title or name), Box = true, BoxBorder = true, Opened = true})
-                return makeSectionAdapter(rawSection)
-            end
-            local function getDefaultSection()
-                if not defaultSection then defaultSection = tab:CreateSection(name) end
-                return defaultSection
-            end
-            function tab:CreateParagraph(o) return getDefaultSection():CreateParagraph(o) end
-            function tab:CreateDivider() return getDefaultSection():CreateDivider() end
-            function tab:CreateButton(o) return getDefaultSection():CreateButton(o) end
-            function tab:CreateToggle(o) return getDefaultSection():CreateToggle(o) end
-            function tab:CreateSlider(o) return getDefaultSection():CreateSlider(o) end
-            function tab:CreateInput(o) return getDefaultSection():CreateInput(o) end
-            function tab:CreateDropdown(o) return getDefaultSection():CreateDropdown(o) end
-            function tab:CreateLabel(v) return getDefaultSection():CreateLabel(v) end
-            function tab:CreateStat(o) return getDefaultSection():CreateStat(o) end
-            function tab:CreateProgress(o) return getDefaultSection():CreateProgress(o) end
-            function tab:CreateColorPicker(o) return getDefaultSection():CreateColorPicker(o) end
-            function tab:CreateConfigSection(title)
-                local s = tab:CreateSection(title or "Config Profiles")
-                local selected = "default"
-                local status = s:CreateLabel("Config aktif: default | Auto-load: " .. tostring(currentAutoLoad() or "tidak ada"))
-                s:CreateInput({Name = "Nama Config", Default = "default", Callback = function(v) selected = cleanProfile(v) end})
-                s:CreateButton({Name = "Save Config", Callback = function() SN:Notify({Title = "Config", Content = saveConfig(selected) and ("Tersimpan: " .. selected) or "Gagal menyimpan config", Duration = 3}) end})
-                s:CreateButton({Name = "Load Config", Callback = function() SN:Notify({Title = "Config", Content = loadConfig(selected) and ("Dimuat: " .. selected) or "Config tidak ditemukan", Duration = 3}) end})
-                s:CreateButton({Name = "Set Auto-Load", Callback = function() local ok = setAutoLoad(selected) status:SetText("Auto-load: " .. selected) SN:Notify({Title = "Config", Content = ok and ("Auto-load: " .. selected) or "Gagal mengatur auto-load", Duration = 3}) end})
-                s:CreateButton({Name = "Remove Auto-Load", Callback = function() local ok = removeAutoLoad() status:SetText("Auto-load: tidak ada") SN:Notify({Title = "Config", Content = ok and "Auto-load dihapus" or "Tidak ada auto-load", Duration = 3}) end})
-                return s
-            end
-            function tab:Select() return wrapper:SelectTab(name) end
-            tabsByName[name] = tab
-            return tab
-        end
-
-        function wrapper:SelectTab(name)
-            local tab = tabsByName[tostring(name)]
-            if tab and tab._raw and tab._raw.Select then tab._raw:Select() return true end
-            return false
-        end
-        function wrapper:SaveConfig(name) return saveConfig(name or "default") end
-        function wrapper:LoadConfig(name)
-            name = name or currentAutoLoad() or "default"
-            return loadConfig(name), name
-        end
-        function wrapper:GetAutoLoadConfig() return currentAutoLoad() end
-        function wrapper:SetToggleKey(key) if rawWindow.SetToggleKey then rawWindow:SetToggleKey(key) end end
-        function wrapper:SetEventTimersText(_) end
-        function wrapper:SetEventTimersVisible(_) end
-        function wrapper:Destroy() if rawWindow.Destroy then return rawWindow:Destroy() end end
-        return wrapper
-    end
-
-    return SN
-end)()
-
--- Fisch gameplay hub; WindUI controls the complete visible interface.
+-- Fisch gameplay hub; custom UI from the user-provided file.
 if game.PlaceId ~= 16732694052 then return end
 if type(getgenv().SNHubStop)=="function" then pcall(getgenv().SNHubStop) end
 if type(getgenv().SNFischmasCleanup)=="function" then pcall(getgenv().SNFischmasCleanup) end
@@ -3759,26 +3264,42 @@ local totemTab = Window:CreateTab({Name="Totems",Icon="sun"})
 local enchantTab = Window:CreateTab({Name="Enchant",Icon="gem"})
 local eventTab = Window:CreateTab({Name="Events",Icon="star"})
 local fishInfoTab = Window:CreateTab({Name="Fish Finder",Icon="search"})
--- Create every navigation item up front. On mobile the sidebar can be
--- measured before the later feature modules finish loading; creating these
--- tabs here prevents Fun/Visuals from disappearing when a later module yields.
-local funTab = Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
-local visualsTab = Window:CreateTab({Name="Visuals",Icon="sun",Group="UTILITY"})
 local infoTab = Window:CreateTab({Name="Info",Icon="info"})
 local settingsTab = Window:CreateTab({Name="Settings",Icon="settings",Group="UTILITY"})
--- Keep a visible card in Spear even if an optional game module is unavailable.
--- The detailed controls below are added to the same tab afterward.
-local spearLoadCard=spearTab:CreateParagraph({Title="Spear",Content="Memuat kontrol spear... Jika modul spear game tidak tersedia, statusnya akan ditampilkan di sini tanpa membuat tab kosong."})
-local funLoadCard=funTab:CreateParagraph({Title="Fun",Content="Memuat rod skin, VFX, animasi, halo, bobber, dan lantern..."})
-local visualsLoadCard=visualsTab:CreateParagraph({Title="Visuals",Content="Memuat pengaturan visual..."})
-local rodsLoadCard=rodTab:CreateParagraph({Title="Rods",Content="Memuat katalog rod dan kontrol equipment..."})
-local questLoadCard=questTab:CreateParagraph({Title="Rod Quests",Content="Memuat rencana quest rod..."})
-local enchantLoadCard=enchantTab:CreateParagraph({Title="Enchant",Content="Memuat altar, relic, dan kontrol enchant..."})
-local eventLoadCard=eventTab:CreateParagraph({Title="Events",Content="Memuat deteksi event dan kontrol kapal..."})
--- Reserve the first Fishing card before the status label creates its default
--- card. The actual toggle is attached later without changing its callback.
-local automationCard=fishTab:CreateSection("Automation",1)
-automationCard:CreateParagraph({Title="Auto Fishing",Content="Kontrol utama fishing ada di kartu paling atas. Pengaturan reel, cast, dan diagnosis berada di kartu-kartu berikutnya."})
+-- Register every late-built page before any game-data lookup. On mobile, streamed
+-- folders can arrive later; navigation should remain present while modules load.
+local christmasTab = Window:CreateTab({Name="Christmas",Icon="gift",Group="FISCHMAS"})
+local inventoryTab = Window:CreateTab({Name="Inventory",Icon="package",Group="UTILITY"})
+local visualsTab = Window:CreateTab({Name="Visuals",Icon="sun"})
+local funTab = Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
+local initStatus = {}
+local function registerInitStatus(name, tab)
+    local card = tab:CreateSection("Status Modul", 1)
+    local paragraph = card:CreateParagraph({Title=name, Content="Memuat fitur..."})
+    initStatus[name] = {paragraph=paragraph, ready=false}
+    task.delay(30, function()
+        local state = initStatus[name]
+        if state and not state.ready then
+            pcall(function() state.paragraph:SetContent("Pemuatan masih berlangsung. Tab tetap tersedia; periksa console executor bila status ini tidak berubah.") end)
+        end
+    end)
+end
+local function markInitStatus(name, message)
+    local state = initStatus[name]
+    if not state then return end
+    state.ready = true
+    pcall(function() state.paragraph:SetContent(message or "Fitur berhasil dimuat.") end)
+end
+registerInitStatus("Spear", spearTab)
+registerInitStatus("Events", eventTab)
+registerInitStatus("Christmas", christmasTab)
+registerInitStatus("Inventory", inventoryTab)
+registerInitStatus("Visuals", visualsTab)
+registerInitStatus("Fun", funTab)
+local function getFishingZones()
+    local zones = workspace:FindFirstChild("zones")
+    return zones and zones:FindFirstChild("fishing") or nil
+end
 local status = fishTab:CreateLabel("Status: siap")
 local cashStat = infoTab:CreateStat({Name="C$",Value=0})
 local levelStat = infoTab:CreateStat({Name="Level",Value=0})
@@ -4364,6 +3885,7 @@ local reelCard=fishTab:CreateSection("Reel Control",2)
 local reelModesCard=fishTab:CreateSection("Reel Modes",2)
 local catchCard=fishTab:CreateSection("Catch Control",2)
 local zoneCard=fishTab:CreateSection("Fishing Zone",1)
+local automationCard=fishTab:CreateSection("Automation",2)
 local diagnosticsCard=fishTab:CreateSection("Diagnostics",2)
 updateFishingSession("Idle",0)
 
@@ -4778,16 +4300,12 @@ local function withPurchase(action)
     if not ok then return false,tostring(result) end
     return result,detail
 end
--- Streaming can expose the POI folder a little later on Android. Do not
--- block the entire UI while waiting for an optional navigation folder.
-local activeWorkspace=workspace:FindFirstChild("active")
-local poi=activeWorkspace and activeWorkspace:FindFirstChild("OceanPOI's")
-local function findPoiChild(name)
-    if not (poi and poi.Parent) then
-        activeWorkspace=workspace:FindFirstChild("active")
-        poi=activeWorkspace and activeWorkspace:FindFirstChild("OceanPOI's")
-    end
-    return poi and poi:FindFirstChild(tostring(name))
+-- POI folders are streamed and may not exist yet on mobile executors. Never
+-- block the rest of UI construction waiting for optional teleport markers.
+local function poiChild(name)
+    local active = workspace:FindFirstChild("active")
+    local poiFolder = active and active:FindFirstChild("OceanPOI's")
+    return poiFolder and poiFolder:FindFirstChild(tostring(name)) or nil
 end
 -- Destination catalog: real region bounds, POIs and streamed spawn points.
 do
@@ -4925,8 +4443,7 @@ do
         end
         showInfo()
     end
-    local catalogOk,catalogErr=pcall(refreshCatalog)
-    if not catalogOk then warn("[SN] Katalog teleport belum siap: "..tostring(catalogErr)) end
+    refreshCatalog()
     tpTab:CreateDropdown({Name="Kategori Tempat",Options={"Semua Tempat","Pulau / Permukaan","Gua / Bawah Tanah","Altar / Temple / Trial","Puncak / Langit","Tempat Khusus"},Default=selectedCategory,Flag="PlaceCategory",Callback=function(v) selectedCategory=v refreshOptions() end})
     tpTab:CreateInput({Name="Cari Tempat",Placeholder="Vertigo, cave, altar, Atlantis...",Default="",Flag="PlaceSearch",Callback=function(v) placeQuery=v refreshOptions() end})
     placeDropdown=tpTab:CreateDropdown({Name="Tujuan Teleport",Options=filteredPlaces(),Default=selectedPlace,Flag="TeleportPlace",Callback=function(v) selectedPlace=v showInfo() end})
@@ -5188,7 +4705,7 @@ local function getRod()
     local interactables=workspace.world:FindFirstChild("interactables")
     local model=interactables and interactables:FindFirstChild(chosenRod)
     if not model then
-        local marker=findPoiChild(data.From)
+        local marker=poiChild(data.From)
         if marker then teleportTo(marker.Position) task.wait(1) end
         model=interactables and interactables:FindFirstChild(chosenRod)
     end
@@ -5216,9 +4733,7 @@ local function getRod()
 end
 rodTab:CreateButton({Name="Beli Rod Terpilih",Callback=function() safeCall("Get Rod",function() return withPurchase(getRod) end) end})
 rodTab:CreateParagraph({Title="Quest Rod",Content="Katalog memuat semua rod game. Rod quest dan rod event tetap mengikuti syarat server; tombol menampilkan syarat jika pembelian biasa tidak tersedia."})
-local rodDetailsOk,rodDetailsErr=pcall(rodDetails)
-if not rodDetailsOk then warn("[SN] Detail rod belum siap: "..tostring(rodDetailsErr)) end
-if rodsLoadCard then rodsLoadCard:SetContent("Katalog rod siap. Pilih rod, lihat syarat, atau gunakan tombol pembelian/quest di kartu-kartu berikutnya.") end
+rodDetails()
 
 local questCatalog,questShared,simpleFetch,questProps
 pcall(function()
@@ -5361,7 +4876,7 @@ return function(D,Model)
     local quests=D.quests or {}
     local shared=D.questShared
     local library=D.library or {}
-    local tab=Window:CreateTab({Name="Christmas",Icon="gift",Group="FISCHMAS"})
+    local tab=christmasTab
     local catalog={}
     local displayToId={}
     local selectedSeries="Fischmas26/Santa"
@@ -5562,7 +5077,6 @@ return function(D,Model)
     for i,reward in ipairs(calendar and calendar.Days or {}) do table.insert(dayOptions,string.format("%02d · %s",i,reward.Name)) end
     advent:CreateDropdown({Name="Hari Kalender",Options=dayOptions,Default=dayOptions[selectedDay],Flag="FischmasAdventDay",Callback=function(v) selectedDay=tonumber(tostring(v):match("^(%d+)")) or 1 end})
     local dayInfo=advent:CreateParagraph({Title="Hadiah Hari Terpilih",Content="..."})
-    local inventoryTab=Window:CreateTab({Name="Inventory",Icon="package",Group="UTILITY"})
     local bag=inventoryTab:CreateSection("Inventaris Ikan",1)
     local totalFish=bag:CreateStat({Name="Jumlah ikan di tas",Value=0})
     local totalSlots=bag:CreateStat({Name="Slot item terdeteksi",Value=0})
@@ -5888,7 +5402,7 @@ return function(D,Model)
         return false
     end
     local function santaFindFishZone(fishName,wantedZone)
-        local fishing=workspace.zones and workspace.zones:FindFirstChild("fishing")
+        local fishing=getFishingZones()
         if not fishing then return nil,false end
         local function matchRadar(zone,lowTarget)
             for _,gui in ipairs(zone:GetChildren()) do
@@ -6280,7 +5794,7 @@ return function(D,Model)
     local function scanLiveRadars()
         table.clear(radarLabelToZone)
         local opts={}
-        local fz=workspace.zones and workspace.zones:FindFirstChild("fishing")
+        local fz=getFishingZones()
         for _,z in ipairs(fz and fz:GetChildren() or {}) do
             if z:IsA("BasePart") then
                 for _,gui in ipairs(z:GetChildren()) do
@@ -6642,18 +6156,19 @@ return function(D,Model)
 end
 
 end)()
--- The Fischmas guide is optional. An incompatibility in that guide must not
--- stop Rod Quests, Enchant, Events, Spear, Fun, or the remaining tabs from
--- building their cards and controls.
-local mountOk,mountErr=pcall(function()
-    mount({SN=SN,Window=Window,RS=RS,player=player,alive=alive,CollectionService=CollectionService,library=library,quests=questCatalog,questShared=questShared,moveToBank=moveToBank,zoneDropdown=zoneDropdown,autoFishingToggle=autoFishingToggle},model)
-end)
-if not mountOk then warn("[SN] Fischmas guide tidak tersedia: "..tostring(mountErr)) end
+    local mountOk, mountErr = pcall(mount, {SN=SN,Window=Window,RS=RS,player=player,alive=alive,CollectionService=CollectionService,library=library,quests=questCatalog,questShared=questShared,moveToBank=moveToBank,zoneDropdown=zoneDropdown,autoFishingToggle=autoFishingToggle}, model)
+    if mountOk then
+        markInitStatus("Christmas", "Fitur Christmas sudah dimuat.")
+        markInitStatus("Inventory", "Fitur inventory sudah dimuat.")
+    else
+        local message = "Pemuatan gagal: " .. tostring(mountErr)
+        markInitStatus("Christmas", message)
+        markInitStatus("Inventory", message)
+        warn("[SN] Modul Christmas/Inventory: " .. tostring(mountErr))
+    end
 end
 
-local questPlanCard=questTab:CreateSection("Rod Quest Plan",1)
-local questAutoCard=questTab:CreateSection("Rod Quest Automation",2)
-local questStatus=questPlanCard:CreateParagraph({Title="Auto Quest Rod",Content="Pilih rod di tab Rods, lalu periksa rencana quest. Quest event dan kedaluwarsa dilewati."})
+local questStatus=questTab:CreateParagraph({Title="Auto Quest Rod",Content="Pilih rod di tab Rods, lalu periksa rencana quest. Quest event dan kedaluwarsa dilewati."})
 local function permanentQuest(data)
     return data and not data.ExpiresAt and data.QuestType~="Event" and data.QuestType~="Mastery"
 end
@@ -6724,7 +6239,7 @@ local function questNpc(data,raw)
     if not location then
         for _,entry in ipairs(data.NavigationTargets or {}) do if entry.Zone then location=entry.Zone break end end
     end
-    local marker=location and findPoiChild(location)
+    local marker=location and poiChild(location)
     if marker then
         local ok=teleportTo(marker.Position)
         if ok then
@@ -6816,9 +6331,10 @@ local function startQuestFishing(id,objective)
         if not fish then return false,"objek ini tidak dapat dipancing: "..tostring(target) end
         local places=type(fish.From)=="table" and fish.From or {fish.From}
         local found
+        local fishing=getFishingZones()
         for _,place in ipairs(places) do
             if type(place)=="string" then
-                for _,zone in ipairs(workspace.zones.fishing:GetChildren()) do
+                for _,zone in ipairs(fishing and fishing:GetChildren() or {}) do
                     if zone:IsA("BasePart") and (zone.Name==place or string.find(string.lower(zone.Name),string.lower(place),1,true)) then
                         local moved=moveToBank(zone.Name)
                         if moved then found=true break end
@@ -6834,8 +6350,8 @@ local function startQuestFishing(id,objective)
     if not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
     return true
 end
-questPlanCard:CreateButton({Name="Periksa Rencana Rod Terpilih",Callback=function() safeCall("Quest",showRodQuestPlan) end})
-questAutoCard:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="AutoGetRod",Callback=function(on,active)
+questTab:CreateButton({Name="Periksa Rencana Rod Terpilih",Callback=function() safeCall("Quest",showRodQuestPlan) end})
+questTab:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="AutoGetRod",Callback=function(on,active)
     if not on then questRunning=false return end
     if questRunning then return end
     questRunning=true
@@ -6920,8 +6436,7 @@ questAutoCard:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,F
     end
     if alive() then SN.Flags.AutoGetRod:Set(false) end
 end})
-questPlanCard:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
-if questLoadCard then questLoadCard:SetContent("Rod Quest siap. Rencana quest dan Auto Get Rod dipisah ke kartu terpisah agar mudah dibaca di Android.") end
+questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
 
 do
 local itemCatalog=library and library.items or {}
@@ -6938,9 +6453,7 @@ local totemInfo=totemTab:CreateParagraph({Title="Totem terpilih",Content="Pilih 
 local function totemDetails()
     local data=itemCatalog[chosenTotem]
     local price=data and tonumber(data.Price)
-    local world=workspace:FindFirstChild("world")
-    local interactables=world and world:FindFirstChild("interactables")
-    local model=interactables and interactables:FindFirstChild(chosenTotem)
+    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
     totemInfo:SetContent("Harga: "..(price and tostring(price).." C$" or "quest/event/toko khusus").." | Lokasi: "..(model and "termuat" or "belum termuat").."\n"..tostring(data and (data.EquippedHint or data.Hint) or ""))
 end
 totemTab:CreateDropdown({Name="Pilih Totem ("..tostring(#totemNames)..")",Options=totemNames,Default=chosenTotem,Flag="TotemTarget",Callback=function(v)
@@ -6960,9 +6473,7 @@ local function buyTotem()
         SN:Notify({Title="Uang kurang",Content=chosenTotem.." perlu "..tostring(price*totemAmount).." C$; tersedia "..tostring(cash.Value),Duration=7})
         return false,"uang tidak cukup"
     end
-    local world=workspace:FindFirstChild("world")
-    local interactables=world and world:FindFirstChild("interactables")
-    local model=interactables and interactables:FindFirstChild(chosenTotem)
+    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
     if not model then return false,"lokasi pembelian belum termuat di server ini" end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
@@ -7006,8 +6517,7 @@ getgenv().SNHubBuyTotem=function(name,amount)
     totemAmount=math.clamp(math.floor(tonumber(amount) or 1),1,100)
     return withPurchase(buyTotem)
 end
-local totemDetailsOk,totemDetailsErr=pcall(totemDetails)
-if not totemDetailsOk then warn("[SN] Detail totem belum siap: "..tostring(totemDetailsErr)) end
+totemDetails()
 end
 
 do
@@ -7297,6 +6807,7 @@ end
 
 -- Reversible visual overrides and protection against known creature mechanics.
 do
+local moduleOk,moduleErr=pcall(function()
     local Lighting=game:GetService("Lighting")
     local brightOn=false
     local brightness=3
@@ -7582,9 +7093,6 @@ do
     end
     getgenv().SNHubVisualTab=visualsTab
     getgenv().SNHubSurvivalTab=survivalTab
-    if visualsLoadCard then
-        visualsLoadCard:SetContent("Visual settings siap. Gunakan kartu di bawah untuk Fullbright, fog, dan perlindungan visual; semua kartu mendukung scroll Android.")
-    end
     task.spawn(function()
         local failures=0
         while alive() do
@@ -7602,9 +7110,16 @@ do
         end
         cleanupEffects()
     end)
+    markInitStatus("Visuals", "Fitur Visuals dan perlindungan sudah dimuat.")
+end)
+if not moduleOk then
+    markInitStatus("Visuals", "Pemuatan gagal: "..tostring(moduleErr))
+    warn("[SN] Modul Visuals: "..tostring(moduleErr))
+end
 end
 
 do
+local moduleOk,moduleErr=pcall(function()
 local stabController,spearHandler,spearCatalog
 pcall(function()
     stabController=require(RS.client.legacyControllers.StabController)
@@ -7612,21 +7127,10 @@ pcall(function()
     spearCatalog=require(RS.shared.modules.library.spears)
 end)
 local spearRF=net:FindFirstChild("RF/SpearFishing/Minigame")
-if spearLoadCard then
-    spearLoadCard:SetContent((stabController and spearRF and spearCatalog)
-        and "Kontrol spear siap. Pilih spear, atur target, lalu aktifkan Auto Spear Berulang."
-        or "Modul spear game tidak tersedia di sesi ini. Tab tetap aktif dan aman; fitur akan muncul otomatis bila modul game tersedia.")
-end
--- Spear is intentionally split into several cards so mobile users do not
--- get one oversized card with controls hidden below it.
-local spearStatusCard=spearTab:CreateSection("Spear Status",1)
-local spearTargetCard=spearTab:CreateSection("Spear Target & Equipment",1)
-local spearControlCard=spearTab:CreateSection("Spear Automation",2)
-local spearSafetyCard=spearTab:CreateSection("Spear Movement & Safety",2)
-local spearStatus=spearStatusCard:CreateLabel("Spear: siap")
-local spearAttempts=spearStatusCard:CreateStat({Name="Percobaan spear",Value=0})
-local spearCompleted=spearStatusCard:CreateStat({Name="Minigame spear selesai",Value=0})
-local spearCycle=spearStatusCard:CreateStat({Name="Siklus spear terakhir",Value=0,Decimals=2,Suffix=" dtk"})
+local spearStatus=spearTab:CreateLabel("Spear: siap")
+local spearAttempts=spearTab:CreateStat({Name="Percobaan spear",Value=0})
+local spearCompleted=spearTab:CreateStat({Name="Minigame spear selesai",Value=0})
+local spearCycle=spearTab:CreateStat({Name="Siklus spear terakhir",Value=0,Decimals=2,Suffix=" dtk"})
 local selectedSpear="Steady Spear"
 local spearAutoTP=true
 local spearSearchRadius=150
@@ -7648,16 +7152,16 @@ local function ownedSpears()
     if #names>0 and not table.find(names,selectedSpear) then selectedSpear=names[1] end
     return names
 end
-local spearDropdown=spearTargetCard:CreateDropdown({Name="Spear Milik Sendiri",Options=ownedSpears(),Default=selectedSpear,Flag="SpearTarget",Callback=function(v) selectedSpear=v end})
-spearTargetCard:CreateButton({Name="Refresh Spear",Callback=function() spearDropdown:Refresh(ownedSpears(),true) end})
-spearControlCard:CreateToggle({Name="Instant Finish Spear",Default=true,Flag="InstantSpear",Callback=function(on) spearInstant=on end})
-spearControlCard:CreateSlider({Name="Jeda Finish Spear",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearFinishDelay",Callback=function(n) spearFinishDelay=n end})
-spearControlCard:CreateSlider({Name="Jeda Target Berikutnya",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearNextTargetDelay",Callback=function(n) spearNextTargetDelay=n end})
-spearSafetyCard:CreateToggle({Name="Auto TP ke Air Dekat Ikan",Default=true,Flag="SpearAutoTP",Callback=function(on) spearAutoTP=on end})
-spearSafetyCard:CreateToggle({Name="Naik Papan Transparan Setelah Hit",Default=true,Flag="SpearSurfacePlatform",Callback=function(on) spearSurfacePlatformEnabled=on end})
-spearSafetyCard:CreateSlider({Name="Radius Cari Ikan",Min=20,Max=500,Default=150,Step=10,Suffix=" studs",Flag="SpearSearchRadius",Callback=function(n) spearSearchRadius=n end})
-spearSafetyCard:CreateSlider({Name="Batas Kedalaman Auto Dive",Min=0,Max=200,Default=80,Step=5,Suffix=" studs",Flag="SpearMaxDepth",Callback=function(n) spearMaxDepth=n end})
-spearTargetCard:CreateInput({Name="Filter Nama Ikan",Placeholder="Kosong = semua ikan",Default="",Flag="SpearFishFilter",Callback=function(v) spearQuery=string.lower(v) end})
+local spearDropdown=spearTab:CreateDropdown({Name="Spear Milik Sendiri",Options=ownedSpears(),Default=selectedSpear,Flag="SpearTarget",Callback=function(v) selectedSpear=v end})
+spearTab:CreateButton({Name="Refresh Spear",Callback=function() spearDropdown:Refresh(ownedSpears(),true) end})
+spearTab:CreateToggle({Name="Instant Finish Spear",Default=true,Flag="InstantSpear",Callback=function(on) spearInstant=on end})
+spearTab:CreateSlider({Name="Jeda Finish Spear",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearFinishDelay",Callback=function(n) spearFinishDelay=n end})
+spearTab:CreateSlider({Name="Jeda Target Berikutnya",Min=0,Max=2,Default=0,Step=0.05,Suffix=" dtk",Flag="SpearNextTargetDelay",Callback=function(n) spearNextTargetDelay=n end})
+spearTab:CreateToggle({Name="Auto TP ke Air Dekat Ikan",Default=true,Flag="SpearAutoTP",Callback=function(on) spearAutoTP=on end})
+spearTab:CreateToggle({Name="Naik Papan Transparan Setelah Hit",Default=true,Flag="SpearSurfacePlatform",Callback=function(on) spearSurfacePlatformEnabled=on end})
+spearTab:CreateSlider({Name="Radius Cari Ikan",Min=20,Max=500,Default=150,Step=10,Suffix=" studs",Flag="SpearSearchRadius",Callback=function(n) spearSearchRadius=n end})
+spearTab:CreateSlider({Name="Batas Kedalaman Auto Dive",Min=0,Max=200,Default=80,Step=5,Suffix=" studs",Flag="SpearMaxDepth",Callback=function(n) spearMaxDepth=n end})
+spearTab:CreateInput({Name="Filter Nama Ikan",Placeholder="Kosong = semua ikan",Default="",Flag="SpearFishFilter",Callback=function(v) spearQuery=string.lower(v) end})
 local function equipSelectedSpear()
     local c=player.Character
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -7668,7 +7172,7 @@ local function equipSelectedSpear()
     spearHandler.Select(selectedSpear)
     return c:FindFirstChild(selectedSpear)~=nil,"spear belum terpasang"
 end
-spearTargetCard:CreateButton({Name="Equip Spear",Callback=function() safeCall("Spear",equipSelectedSpear) end})
+spearTab:CreateButton({Name="Equip Spear",Callback=function() safeCall("Spear",equipSelectedSpear) end})
 local function spearWaterLanding(target,range)
     local params=RaycastParams.new()
     params.FilterType=Enum.RaycastFilterType.Include
@@ -7742,7 +7246,7 @@ local function nextSpearTarget(range,blocked)
     end
     return best,bestLanding,bestSurface
 end
-local autoSpearToggle=spearControlCard:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
+local autoSpearToggle=spearTab:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
     spearSerial=spearSerial+1
     if not on then
         spearRunning=false
@@ -7892,7 +7396,13 @@ local autoSpearToggle=spearControlCard:CreateToggle({Name="Auto Spear Berulang",
 end})
 getgenv().SNHubAutoSpear=autoSpearToggle
 getgenv().SNHubSpearTab=spearTab
-spearStatusCard:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
+spearTab:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
+markInitStatus("Spear", "Fitur Spear sudah dimuat.")
+end)
+if not moduleOk then
+    markInitStatus("Spear", "Pemuatan gagal: "..tostring(moduleErr))
+    warn("[SN] Modul Spear: "..tostring(moduleErr))
+end
 end
 
 
@@ -7925,7 +7435,8 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
     safeCall("Fish Finder",function()
         local lowFish=string.lower(fishFound)
         local radarZone
-        for _,z in ipairs(workspace.zones.fishing:GetChildren()) do
+        local fishing=getFishingZones()
+        for _,z in ipairs(fishing and fishing:GetChildren() or {}) do
             if z:IsA("BasePart") then
                 local r=z:FindFirstChild("radar1") or z:FindFirstChildWhichIsA("BillboardGui",true)
                 if r then
@@ -7938,7 +7449,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
         end
         local places=fishCatalog[fishFound].From
         local place=type(places)=="table" and tostring(places[1] or "") or tostring(places or "")
-        local zone=radarZone or workspace.zones.fishing:FindFirstChild(place)
+        local zone=radarZone or (fishing and fishing:FindFirstChild(place))
         if zone then
             local spawn=getgenv().SNHubSpawnBoat
             local board=getgenv().SNHubBoardBoat
@@ -7958,7 +7469,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
             end
             return moveToBank(zone.Name)
         end
-        local marker=findPoiChild(place)
+        local marker=poiChild(place)
         if marker then return teleportTo(marker.Position) end
         return false,"lokasi "..place.." belum ada di map aktif"
     end)
@@ -8004,7 +7515,8 @@ end})
                 if type(name)=="string" and type(data)=="table" and not discovered[name] then
                     local from=type(data.From)=="table" and data.From[1] or data.From
                     if type(from)=="string" and from~="" and (bestiaryLoc=="Auto (Semua Lokasi Hilang)" or from==bestiaryLoc) then
-                        local z=workspace.zones.fishing:FindFirstChild(from)
+                        local fishing=getFishingZones()
+                        local z=fishing and fishing:FindFirstChild(from)
                         if z then targetFish=name targetLoc=from break end
                     end
                 end
@@ -8016,7 +7528,8 @@ end})
                 if targetLoc~=lastTargetLoc then
                     lastTargetLoc=targetLoc
                     if autoFishingToggle and autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-                    local z=workspace.zones.fishing:FindFirstChild(targetLoc)
+                    local fishing=getFishingZones()
+                    local z=fishing and fishing:FindFirstChild(targetLoc)
                     if z then
                         local moved=moveToBank(z.Name)
                         if not moved and getgenv().SNHubSpawnBoat and getgenv().SNHubBoardBoat and getgenv().SNHubTeleportBoat then
@@ -8042,8 +7555,6 @@ end})
 end
 
 do
-local enchantPickCard=enchantTab:CreateSection("Enchant Selection",1)
-local enchantActionCard=enchantTab:CreateSection("Enchant Actions",2)
 local relicNames={"Enchant Relic"}
 if library and library.fish then
     for name,data in pairs(library.fish) do
@@ -8064,8 +7575,8 @@ local function altarPoint()
     if core then return Vector3.new(core.Position.X,-805,core.Position.Z) end
     return Vector3.new(1310,-805,-83)
 end
-enchantPickCard:CreateDropdown({Name="Pilih Relic",Options=relicNames,Default="Enchant Relic",Flag="Relic",Callback=function(v) selectedRelic=v end})
-enchantPickCard:CreateInput({Name="Target Enchant",Placeholder="Nama enchant yang dicari",Default="",Flag="TargetEnchant",Callback=function(v) wantedEnchant=v end})
+enchantTab:CreateDropdown({Name="Pilih Relic",Options=relicNames,Default="Enchant Relic",Flag="Relic",Callback=function(v) selectedRelic=v end})
+enchantTab:CreateInput({Name="Target Enchant",Placeholder="Nama enchant yang dicari",Default="",Flag="TargetEnchant",Callback=function(v) wantedEnchant=v end})
 local function currentEnchant()
     local stats=workspace:FindFirstChild("PlayerStats")
     local folder=stats and stats:FindFirstChild(player.Name)
@@ -8098,11 +7609,11 @@ local function enchantOnce()
     setStatus("enchant "..name..": "..tostring(before).." -> "..tostring(after))
     return true
 end
-enchantActionCard:CreateButton({Name="TP ke Enchant Altar",Callback=function()
+enchantTab:CreateButton({Name="TP ke Enchant Altar",Callback=function()
     safeCall("Enchant TP",function() return teleportTo(altarPoint(),-850) end)
 end})
-enchantActionCard:CreateButton({Name="Enchant Rod Sekali",Callback=function() safeCall("Enchant",enchantOnce) end})
-enchantActionCard:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant",Callback=function(on,active)
+enchantTab:CreateButton({Name="Enchant Rod Sekali",Callback=function() safeCall("Enchant",enchantOnce) end})
+enchantTab:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant",Callback=function(on,active)
     if not on then return end
     if wantedEnchant=="" then setStatus("isi Target Enchant dahulu") return end
     local moved=teleportTo(altarPoint(),-850)
@@ -8125,15 +7636,12 @@ enchantActionCard:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="Auto
         end
     end
 end})
-enchantPickCard:CreateParagraph({Title="Relic & fish",Content="Relic dipakai untuk enchant rod di altar. Data game tidak memiliki aksi enchant fish di altar; fish dapat di-appraise melalui mekanik lain."})
-if enchantLoadCard then enchantLoadCard:SetContent("Enchant siap. Pilihan relic berada di kartu Selection, sedangkan TP altar dan Auto Enchant berada di kartu Actions.") end
+enchantTab:CreateParagraph({Title="Relic & fish",Content="Relic dipakai untuk enchant rod di altar. Data game tidak memiliki aksi enchant fish di altar; fish dapat di-appraise melalui mekanik lain."})
 end
 
 local stopBoat
 do
-local eventStatusCard=eventTab:CreateSection("Event Status",1)
-local eventTargetCard=eventTab:CreateSection("Event Target",1)
-local eventBoatCard=eventTab:CreateSection("Boat & Event Automation",2)
+local moduleOk,moduleErr=pcall(function()
 local eventKeywords={"kraken","scylla","megalodon","orca","whale","moby","leviathan","serpent","shark","turkey"}
 local dynamicEventNames={}
 pcall(function()
@@ -8146,20 +7654,39 @@ pcall(function()
     end
 end)
 local newFishingZones=setmetatable({},{__mode="k"})
-local fishingZonesFolder=workspace:FindFirstChild("zones") and workspace.zones:FindFirstChild("fishing")
-local function getFishingZonesFolder()
-    if not (fishingZonesFolder and fishingZonesFolder.Parent) then
-        local zones=workspace:FindFirstChild("zones")
-        fishingZonesFolder=zones and zones:FindFirstChild("fishing")
+local newZoneConnection,zoneRootConnection,workspaceZonesConnection
+local function bindFishingZones()
+    local folder=getFishingZones()
+    if folder and not newZoneConnection then
+        newZoneConnection=folder.ChildAdded:Connect(function(zone)
+            if alive() and zone:IsA("BasePart") then newFishingZones[zone]=true end
+        end)
     end
-    return fishingZonesFolder
 end
-local newZoneConnection=fishingZonesFolder and fishingZonesFolder.ChildAdded:Connect(function(zone)
-    if alive() and zone:IsA("BasePart") then newFishingZones[zone]=true end
-end) or nil
+local function watchZonesRoot(root)
+    if not root then return end
+    if zoneRootConnection then pcall(function() zoneRootConnection:Disconnect() end) end
+    zoneRootConnection=root.ChildAdded:Connect(function(child)
+        if child.Name=="fishing" then bindFishingZones() end
+    end)
+    bindFishingZones()
+end
+local existingZones=workspace:FindFirstChild("zones")
+if existingZones then
+    watchZonesRoot(existingZones)
+else
+    workspaceZonesConnection=workspace.ChildAdded:Connect(function(child)
+        if child.Name=="zones" then
+            watchZonesRoot(child)
+            if workspaceZonesConnection then workspaceZonesConnection:Disconnect() workspaceZonesConnection=nil end
+        end
+    end)
+end
 task.spawn(function()
     while alive() do task.wait(1) end
-    if newZoneConnection then newZoneConnection:Disconnect() end
+    if newZoneConnection then pcall(function() newZoneConnection:Disconnect() end) end
+    if zoneRootConnection then pcall(function() zoneRootConnection:Disconnect() end) end
+    if workspaceZonesConnection then pcall(function() workspaceZonesConnection:Disconnect() end) end
 end)
 local selectedEvent="Auto"
 local followedZone
@@ -8177,7 +7704,7 @@ pcall(function()
     boatPhysics=require(RS.client.legacyControllers.BoatController.BoatPhysics)
 end)
 if getgenv().SNBoatAutopilotCleanup then pcall(getgenv().SNBoatAutopilotCleanup) end
-local boatStatus=eventStatusCard:CreateLabel("Kapal: siap")
+local boatStatus=eventTab:CreateLabel("Kapal: siap")
 local function eventMatches(zone)
     if not zone:IsA("BasePart") then return false end
     local lower=string.lower(zone.Name)
@@ -8196,8 +7723,8 @@ end
 local function activeEvents()
     local options={"Auto"}
     local seen={}
-    local folder=getFishingZonesFolder()
-    for _,zone in ipairs(folder and folder:GetChildren() or {}) do
+    local fishing=getFishingZones()
+    for _,zone in ipairs(fishing and fishing:GetChildren() or {}) do
         if zone:IsA("BasePart") and not seen[zone.Name] then
             seen[zone.Name]=true
             table.insert(options,zone.Name)
@@ -8206,10 +7733,10 @@ local function activeEvents()
     table.sort(options)
     return options
 end
-local eventDropdown=eventTargetCard:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
-eventTargetCard:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
+local eventDropdown=eventTab:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
+eventTab:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
 local function pickEvent()
-    local folder=getFishingZonesFolder()
+    local folder=getFishingZones()
     if not folder then return nil end
     if followedZone and followedZone:IsDescendantOf(folder) and (selectedEvent=="Auto" or followedZone.Name==selectedEvent) then return followedZone end
     local best,score
@@ -8260,8 +7787,8 @@ local function ownedEventBoats()
     table.sort(names)
     return names
 end
-local boatDropdown=eventBoatCard:CreateDropdown({Name="Pilih Kapal Milik Sendiri",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(name) selectedEventBoat=name end})
-eventBoatCard:CreateButton({Name="Refresh Kapal Milik Sendiri",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
+local boatDropdown=eventTab:CreateDropdown({Name="Pilih Kapal Milik Sendiri",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(name) selectedEventBoat=name end})
+eventTab:CreateButton({Name="Refresh Kapal Milik Sendiri",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
 local function spawnFreeBoat()
     if not (boatPhysics and boatSpawnRF) then return false,"sistem kapal belum tersedia" end
     local boat=ownBoat()
@@ -8273,8 +7800,7 @@ local function spawnFreeBoat()
     if h.SeatPart then h.Sit=false task.wait(0.2) end
     if h.SeatPart then return false,"kursi belum terlepas" end
     local nearest,range
-    local npcsFolder=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
-    for _,npc in ipairs(npcsFolder and npcsFolder:GetDescendants() or {}) do
+    for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
         if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
             local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
             if part then
@@ -8289,7 +7815,7 @@ local function spawnFreeBoat()
             local moved=travel("Moosewood")
             if moved then
                 task.wait(0.5)
-                for _,npc in ipairs(npcsFolder and npcsFolder:GetDescendants() or {}) do
+                for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
                     if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
                         local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
                         if part then nearest=part range=(root.Position-part.Position).Magnitude break end
@@ -8405,8 +7931,8 @@ local function startBoatEvent(zone)
     pcall(function() player:RequestStreamAroundAsync(zone.Position,5) end)
     return teleportBoatToZone(zone)
 end
-eventBoatCard:CreateButton({Name="Spawn Kapal Gratis / Milik Sendiri",Callback=function() safeCall("Kapal",function() return withPurchase(spawnFreeBoat) end) end})
-eventBoatCard:CreateButton({Name="Duduk di Kapal",Callback=function() safeCall("Kapal",boardBoat) end})
+eventTab:CreateButton({Name="Spawn Kapal Gratis / Milik Sendiri",Callback=function() safeCall("Kapal",function() return withPurchase(spawnFreeBoat) end) end})
+eventTab:CreateButton({Name="Duduk di Kapal",Callback=function() safeCall("Kapal",boardBoat) end})
 local function staticEvent(zone)
     stopBoat()
     local h=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
@@ -8416,7 +7942,7 @@ local function staticEvent(zone)
     followedZone=zone
     return true
 end
-eventBoatCard:CreateButton({Name="Menuju Event Aktif",Callback=function()
+eventTab:CreateButton({Name="Menuju Event Aktif",Callback=function()
     local zone=pickEvent()
     if not zone then setStatus("event belum muncul") return end
     safeCall("Event",function()
@@ -8424,7 +7950,7 @@ eventBoatCard:CreateButton({Name="Menuju Event Aktif",Callback=function()
         return staticEvent(zone)
     end)
 end})
-local autoEventToggle=eventBoatCard:CreateToggle({Name="Auto Event + TP Kapal + Fishing",Default=false,Flag="AutoEvent",Callback=function(on,active)
+local autoEventToggle=eventTab:CreateToggle({Name="Auto Event + TP Kapal + Fishing",Default=false,Flag="AutoEvent",Callback=function(on,active)
     if not on then stopBoat() return end
     local current
     local scanAt=0
@@ -8438,8 +7964,8 @@ local autoEventToggle=eventBoatCard:CreateToggle({Name="Auto Event + TP Kapal + 
             task.wait(0.25)
         else
         local zone=current
-        local liveFishingFolder=getFishingZonesFolder()
-        if not zone or not liveFishingFolder or not zone:IsDescendantOf(liveFishingFolder) or os.clock()-scanAt>1 then
+        local fishing=getFishingZones()
+        if not zone or not fishing or not zone:IsDescendantOf(fishing) or os.clock()-scanAt>1 then
             scanAt=os.clock()
             zone=pickEvent()
             local options=activeEvents()
@@ -8571,8 +8097,13 @@ getgenv().SNHubGuardBoat={
         player:SetAttribute("SNGuardBoatReturnPosition",nil)
     end,
 }
-eventStatusCard:CreateParagraph({Title="Event Kapal",Content="Pilih kapal yang terdeteksi di inventaris milik sendiri. Zona laut memakai TP kapal; zona bawah tanah mencari tepi darat. Semua zona fishing yang termuat tersedia untuk dipilih. Auto mendeteksi data HuntNames, event game, dan zona baru. Event cuaca tanpa zona tidak memiliki tujuan TP."})
-if eventLoadCard then eventLoadCard:SetContent("Event siap. Target event, kapal, dan Auto Event sekarang dipisah menjadi beberapa kartu.") end
+eventTab:CreateParagraph({Title="Event Kapal",Content="Pilih kapal yang terdeteksi di inventaris milik sendiri. Zona laut memakai TP kapal; zona bawah tanah mencari tepi darat. Semua zona fishing yang termuat tersedia untuk dipilih. Auto mendeteksi data HuntNames, event game, dan zona baru. Event cuaca tanpa zona tidak memiliki tujuan TP."})
+markInitStatus("Events", "Fitur Events sudah dimuat.")
+end)
+if not moduleOk then
+    markInitStatus("Events", "Pemuatan gagal: "..tostring(moduleErr))
+    warn("[SN] Modul Events: "..tostring(moduleErr))
+end
 end
 
 
@@ -8582,10 +8113,9 @@ end
 -- Unlocks & visually equips ALL 762 Rod Skins, 49 Halos, 478 Bobbers, 167 Lanterns!
 -- =====================================================
 do
-    local rodSkinSec=funTab:CreateSection("Rod Skin Overview",1)
-    local rodSkinControlSec=funTab:CreateSection("Rod Skin Controls",1)
-    local otherSkinSec=funTab:CreateSection("Cosmetic Overview",2)
-    local otherSkinControlSec=funTab:CreateSection("Cosmetic Controls",2)
+local moduleOk,moduleErr=pcall(function()
+    local rodSkinSec=funTab:CreateSection("Rod Skin Changer Overhaul",1)
+    local otherSkinSec=funTab:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
 
     local dcRef,AssetsMod,RodSkinsMod,RodSkinsEquipMod,CharMod,MonetizationMod,LegacyDataMod,SettingsCtrl,EmitMod
     pcall(function() dcRef=require(RS.client.legacyControllers.DataController) end)
@@ -9526,32 +9056,32 @@ do
         end)
     end))
 
-    rodSkinControlSec:CreateToggle({Name="Unlock All Rod Skins (Equipment Bag)",Default=false,Flag="FunUnlockAllRodSkins",Callback=function(on)
+    rodSkinSec:CreateToggle({Name="Unlock All Rod Skins (Equipment Bag)",Default=false,Flag="FunUnlockAllRodSkins",Callback=function(on)
         local ok,why=setUnlockAllRodSkins(on)
         if not ok then SN:Notify({Title="Rod Skin Changer",Content=tostring(why),Duration=4}) end
     end})
     local skinDropdown
-    rodSkinControlSec:CreateDropdown({Name="Pilih Rod (Semua "..(#allRodsList-1).." Rod)",Options=allRodsList,Default="Rod Sedang Dipakai (Auto)",Flag="FunSkinRod",Callback=function(v)
+    rodSkinSec:CreateDropdown({Name="Pilih Rod (Semua "..(#allRodsList-1).." Rod)",Options=allRodsList,Default="Rod Sedang Dipakai (Auto)",Flag="FunSkinRod",Callback=function(v)
         S.rod=v
         if S.filterRod and skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    rodSkinControlSec:CreateInput({Name="Cari Nama Skin / Rod",Placeholder="Contoh: Azure Phoenix, Seraphic...",Default="",Flag="FunSkinSearch",Callback=function(v)
+    rodSkinSec:CreateInput({Name="Cari Nama Skin / Rod",Placeholder="Contoh: Azure Phoenix, Seraphic...",Default="",Flag="FunSkinSearch",Callback=function(v)
         S.query=tostring(v or "")
         if skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    rodSkinControlSec:CreateToggle({Name="Filter Skin Khusus Rod Ini",Default=false,Flag="FunSkinFilterRod",Callback=function(on)
+    rodSkinSec:CreateToggle({Name="Filter Skin Khusus Rod Ini",Default=false,Flag="FunSkinFilterRod",Callback=function(on)
         S.filterRod=on
         if skinDropdown then skinDropdown:Refresh(filteredSkinsForUI(),true) end
     end})
-    skinDropdown=rodSkinControlSec:CreateDropdown({Name="Pilih Skin ("..#allSkinsList.." Skin)",Options=filteredSkinsForUI(),Default=S.skin,Flag="FunRodSkinPick",Callback=function(v)
+    skinDropdown=rodSkinSec:CreateDropdown({Name="Pilih Skin ("..#allSkinsList.." Skin)",Options=filteredSkinsForUI(),Default=S.skin,Flag="FunRodSkinPick",Callback=function(v)
         S.skin=v
     end})
-    rodSkinControlSec:CreateButton({Name="Terapkan Skin ke Rod (Visual 3D + VFX + Simpan Per-Rod)",Callback=function()
+    rodSkinSec:CreateButton({Name="Terapkan Skin ke Rod (Visual 3D + VFX + Simpan Per-Rod)",Callback=function()
         local rn=currentActiveRodName()
         local ok,why=applySkinToRod(rn,S.skin)
         SN:Notify({Title="Rod Skin Changer",Content=ok and ("Skin "..S.skin.." aktif pada "..tostring(rn).."!") or tostring(why),Duration=5})
     end})
-    rodSkinControlSec:CreateButton({Name="Reset Skin Rod Ini ke Default",Callback=function()
+    rodSkinSec:CreateButton({Name="Reset Skin Rod Ini ke Default",Callback=function()
         local rn=currentActiveRodName()
         if rn then S.savedRodSkins[rn]=nil applySkinToRod(rn,"Default") end
         SN:Notify({Title="Rod Skin Changer",Content="Skin "..tostring(rn or "rod").." direset ke Default.",Duration=4})
@@ -9641,7 +9171,7 @@ do
         if bobVal and bobVal:IsA("StringValue") then pcall(function() bobVal.Value=bobberName end) end
     end
 
-    S.setUnlockAllCosmetics=function(on)
+    local function setUnlockAllCosmetics(on)
         S.unlockCosmetics=on
         local dataFolder=CharMod and CharMod.WaitDataFolder(player)
         local pd=dcRef and dcRef.PlayerDataReplicator and dcRef.PlayerDataReplicator.Data
@@ -9725,39 +9255,43 @@ do
         end
     end
 
-    otherSkinControlSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=S.setUnlockAllCosmetics})
-    otherSkinControlSec:CreateDropdown({Name="Pilih Bobber ("..#allBobbers..")",Options=allBobbers,Default=S.chosenBobber,Flag="FunBobberPick",Callback=function(v) S.chosenBobber=v end})
-    otherSkinControlSec:CreateButton({Name="Equip Bobber Terpilih (Visual 3D + VFX)",Callback=function()
+    otherSkinSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=setUnlockAllCosmetics})
+    otherSkinSec:CreateDropdown({Name="Pilih Bobber ("..#allBobbers..")",Options=allBobbers,Default=S.chosenBobber,Flag="FunBobberPick",Callback=function(v) S.chosenBobber=v end})
+    otherSkinSec:CreateButton({Name="Equip Bobber Terpilih (Visual 3D + VFX)",Callback=function()
         if S.chosenBobber=="" then return end
         applyVisualBobber(S.chosenBobber)
         SN:Notify({Title="Bobber Changer",Content="Bobber 3D aktif: "..S.chosenBobber.." (lempar pancing untuk melihat 3D + VFX!)",Duration=5})
     end})
-    otherSkinControlSec:CreateDropdown({Name="Pilih Halo ("..#allHalos..")",Options=allHalos,Default=S.chosenHalo,Flag="FunHaloPick",Callback=function(v) S.chosenHalo=v end})
-    otherSkinControlSec:CreateButton({Name="Equip Halo Terpilih (Visual 3D + Warna)",Callback=function()
+    otherSkinSec:CreateDropdown({Name="Pilih Halo ("..#allHalos..")",Options=allHalos,Default=S.chosenHalo,Flag="FunHaloPick",Callback=function(v) S.chosenHalo=v end})
+    otherSkinSec:CreateButton({Name="Equip Halo Terpilih (Visual 3D + Warna)",Callback=function()
         if S.chosenHalo=="" then return end
         applyVisualHalo(S.chosenHalo)
         SN:Notify({Title="Halo Changer",Content="Halo 3D terpasang di kepala: "..S.chosenHalo,Duration=4})
     end})
-    otherSkinControlSec:CreateDropdown({Name="Pilih Lantern ("..#allLanterns..")",Options=allLanterns,Default=S.chosenLantern,Flag="FunLanternPick",Callback=function(v) S.chosenLantern=v end})
-    otherSkinControlSec:CreateButton({Name="Equip Lantern Terpilih (Visual 3D + Cahaya)",Callback=function()
+    otherSkinSec:CreateDropdown({Name="Pilih Lantern ("..#allLanterns..")",Options=allLanterns,Default=S.chosenLantern,Flag="FunLanternPick",Callback=function(v) S.chosenLantern=v end})
+    otherSkinSec:CreateButton({Name="Equip Lantern Terpilih (Visual 3D + Cahaya)",Callback=function()
         if S.chosenLantern=="" then return end
         applyVisualLantern(S.chosenLantern)
         SN:Notify({Title="Lantern Changer",Content="Lantern 3D terpasang: "..S.chosenLantern,Duration=4})
     end})
 
-    S.prevCleanup=getgenv().SNHubEffectsCleanup
+    local prevCleanup=getgenv().SNHubEffectsCleanup
     getgenv().SNHubEffectsCleanup=function()
-        if type(S.prevCleanup)=="function" then pcall(S.prevCleanup) end
+        if type(prevCleanup)=="function" then pcall(prevCleanup) end
         for _,c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
         table.clear(S.conns)
         if S.origStartReel and reelController then reelController.StartReel=S.origStartReel S.origStartReel=nil end
         if S.origUpdateSkins and RodSkinsEquipMod then RodSkinsEquipMod.UpdateSkins=S.origUpdateSkins S.origUpdateSkins=nil end
         pcall(setUnlockAllRodSkins,false)
-        pcall(S.setUnlockAllCosmetics,false)
+        pcall(setUnlockAllCosmetics,false)
     end
-    if funLoadCard then
-        funLoadCard:SetContent("Fun tab siap: rod skin, animasi idle/walk, VFX cast, SFX, halo, bobber, dan lantern. Scroll sampai bawah untuk melihat semua kartu.")
-    end
+end
+markInitStatus("Fun", "Fitur Fun dan skin changer sudah dimuat.")
+end)
+if not moduleOk then
+    markInitStatus("Fun", "Pemuatan gagal: "..tostring(moduleErr))
+    warn("[SN] Modul Fun: "..tostring(moduleErr))
+end
 end
 
 infoTab:CreateButton({Name="What's New / Changelogs",Callback=function()
