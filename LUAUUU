@@ -1,3 +1,4 @@
+if false then
 local SN = (function()
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
@@ -3251,8 +3252,458 @@ local SN = (function()
 
 	return Lib
 end)()
+end
 
--- Fisch gameplay hub; custom UI from the user-provided file.
+-- WindUI adapter for Fisch. The gameplay code below keeps its existing
+-- SN/Window/Tab/Section contract, while every visible control is created by
+-- WindUI. The local WindUI folder was used as the API reference; Roblox cannot
+-- read a Windows path at runtime, so the published dist build is fetched here.
+local SN = (function()
+    local HttpService = game:GetService("HttpService")
+    local compiler = loadstring or load
+    if type(compiler) ~= "function" then
+        error("WindUI membutuhkan loadstring/load.")
+    end
+
+    local function loadWindUI()
+        local urls = {
+            "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+            "https://raw.githubusercontent.com/Footagesus/WindUI/refs/heads/main/dist/main.lua",
+        }
+        local lastError = "WindUI tidak dapat dimuat."
+        for _, url in ipairs(urls) do
+            local okGet, source = pcall(function() return game:HttpGet(url) end)
+            if okGet and type(source) == "string" and #source > 10000 then
+                local okCompile, chunk = pcall(compiler, source)
+                if okCompile and type(chunk) == "function" then
+                    local okRun, library = pcall(chunk)
+                    if okRun and type(library) == "table" and type(library.CreateWindow) == "function" then
+                        return library
+                    end
+                    lastError = tostring(library)
+                else
+                    lastError = tostring(chunk)
+                end
+            elseif not okGet then
+                lastError = tostring(source)
+            end
+        end
+        error("WindUI gagal dimuat: " .. tostring(lastError))
+    end
+
+    local WindUI = loadWindUI()
+    local SN = { Flags = {}, Themes = { Midnight = "Dark" }, WindUI = WindUI }
+    local configFolder = "ZlaixFischWindUI"
+    local autoLoadFile = configFolder .. "/_autoload.txt"
+    local tabsByName = {}
+    local windowRef
+
+    local function ensureFolder()
+        if type(isfolder) == "function" and type(makefolder) == "function" then
+            pcall(function() if not isfolder(configFolder) then makefolder(configFolder) end end)
+        end
+    end
+
+    local function cleanProfile(name)
+        name = tostring(name or "default"):gsub("[^%w_%-]", "")
+        return name ~= "" and name or "default"
+    end
+
+    local function currentAutoLoad()
+        if type(readfile) ~= "function" then return nil end
+        local pathExists = true
+        if type(isfile) == "function" then
+            local ok, exists = pcall(isfile, autoLoadFile)
+            pathExists = ok and exists
+        end
+        if not pathExists then return nil end
+        local ok, raw = pcall(readfile, autoLoadFile)
+        if not ok or type(raw) ~= "string" then return nil end
+        raw = raw:gsub("^%s+", ""):gsub("%s+$", "")
+        return raw ~= "" and raw or nil
+    end
+
+    local function setAutoLoad(name)
+        if type(writefile) ~= "function" then return false end
+        ensureFolder()
+        return pcall(writefile, autoLoadFile, cleanProfile(name))
+    end
+
+    local function removeAutoLoad()
+        if type(delfile) == "function" and type(isfile) == "function" then
+            local ok, exists = pcall(isfile, autoLoadFile)
+            if ok and exists then return pcall(delfile, autoLoadFile) end
+        end
+        if type(writefile) == "function" then
+            ensureFolder()
+            return pcall(writefile, autoLoadFile, "")
+        end
+        return false
+    end
+
+    local function serializeValue(value)
+        if typeof(value) == "Color3" then
+            return { __color3 = true, r = value.R, g = value.G, b = value.B }
+        end
+        if type(value) == "table" then
+            local copy = {}
+            for k, v in pairs(value) do copy[k] = serializeValue(v) end
+            return copy
+        end
+        return value
+    end
+
+    local function deserializeValue(value)
+        if type(value) == "table" and value.__color3 then
+            return Color3.new(value.r or 1, value.g or 1, value.b or 1)
+        end
+        if type(value) == "table" then
+            local copy = {}
+            for k, v in pairs(value) do copy[k] = deserializeValue(v) end
+            return copy
+        end
+        return value
+    end
+
+    local function saveConfig(name)
+        if type(writefile) ~= "function" then return false end
+        ensureFolder()
+        local values = {}
+        for flag, object in pairs(SN.Flags) do
+            if object and type(object.Get) == "function" then
+                local ok, value = pcall(object.Get, object)
+                if ok and value ~= nil then values[flag] = serializeValue(value) end
+            end
+        end
+        local okEncode, raw = pcall(HttpService.JSONEncode, HttpService, values)
+        if not okEncode then return false end
+        return pcall(writefile, configFolder .. "/" .. cleanProfile(name) .. ".json", raw)
+    end
+
+    local function loadConfig(name)
+        if type(readfile) ~= "function" then return false end
+        local path = configFolder .. "/" .. cleanProfile(name) .. ".json"
+        if type(isfile) == "function" then
+            local ok, exists = pcall(isfile, path)
+            if not ok or not exists then return false end
+        end
+        local okRead, raw = pcall(readfile, path)
+        if not okRead or type(raw) ~= "string" or raw == "" then return false end
+        local okDecode, values = pcall(HttpService.JSONDecode, HttpService, raw)
+        if not okDecode or type(values) ~= "table" then return false end
+        for flag, value in pairs(values) do
+            local object = SN.Flags[flag]
+            if object and type(object.Set) == "function" then
+                pcall(object.Set, object, deserializeValue(value))
+            end
+        end
+        return true
+    end
+
+    function SN:Notify(opts)
+        opts = opts or {}
+        local ok = pcall(function()
+            WindUI:Notify({
+                Title = tostring(opts.Title or "Zlaix Hub"),
+                Content = tostring(opts.Content or ""),
+                Duration = tonumber(opts.Duration) or 4,
+                Icon = opts.Icon or "info",
+            })
+        end)
+        if not ok then warn("[Zlaix WindUI] " .. tostring(opts.Content or "")) end
+    end
+
+    local function wrapParagraph(element, titleMode)
+        local api = { _raw = element }
+        function api:SetContent(_, value)
+            if element and type(element.SetDesc) == "function" then element:SetDesc(tostring(value or "")) end
+        end
+        function api:SetText(_, value)
+            if titleMode and element and type(element.SetTitle) == "function" then
+                element:SetTitle(tostring(value or ""))
+            elseif element and type(element.SetDesc) == "function" then
+                element:SetDesc(tostring(value or ""))
+            end
+        end
+        function api:Set(_, value) api:SetText(value) end
+        function api:Destroy() if element and type(element.Destroy) == "function" then element:Destroy() end end
+        return api
+    end
+
+    local function formatStat(value, opts)
+        local prefix = tostring(opts.Prefix or "")
+        local suffix = tostring(opts.Suffix or "")
+        if type(value) == "number" and opts.Decimals then
+            return prefix .. string.format("%." .. tostring(opts.Decimals) .. "f", value) .. suffix
+        end
+        return prefix .. tostring(value or 0) .. suffix
+    end
+
+    local function makeSectionAdapter(rawSection)
+        local section = { _raw = rawSection }
+
+        function section:CreateParagraph(opts)
+            opts = opts or {}
+            local raw = rawSection:Paragraph({Title = tostring(opts.Title or ""), Desc = tostring(opts.Content or opts.Desc or "")})
+            return wrapParagraph(raw, false)
+        end
+
+        function section:CreateLabel(text)
+            local raw = rawSection:Paragraph({Title = tostring(text or ""), Desc = ""})
+            return wrapParagraph(raw, true)
+        end
+
+        function section:CreateStat(opts)
+            opts = opts or {}
+            local raw = rawSection:Paragraph({Title = tostring(opts.Name or "Stat"), Desc = formatStat(opts.Value, opts)})
+            local api = wrapParagraph(raw, false)
+            function api:Set(_, value) api:SetContent(formatStat(value, opts)) end
+            return api
+        end
+
+        function section:CreateProgress(opts)
+            opts = opts or {}
+            local maximum = tonumber(opts.Max) or 100
+            local raw = rawSection:ProgressBar({
+                Title = tostring(opts.Name or "Progress"),
+                Value = {Min = 0, Max = maximum, Default = tonumber(opts.Value) or 0},
+                DisplayMode = "Percent",
+                ShowValue = true,
+                Animate = true,
+            })
+            local api = { _raw = raw }
+            function api:Set(_, value) if raw and raw.Set then raw:Set(tonumber(value) or 0) end end
+            function api:Get() return raw and raw.Get and raw:Get() or 0 end
+            function api:SetMax(_, value)
+                maximum = math.max(1, tonumber(value) or maximum)
+                if raw and raw.SetRange then raw:SetRange(0, maximum) end
+            end
+            return api
+        end
+
+        function section:CreateButton(opts)
+            opts = opts or {}
+            return rawSection:Button({Title = tostring(opts.Name or "Button"), Icon = opts.Icon or "mouse-pointer-click", Callback = opts.Callback})
+        end
+
+        function section:CreateToggle(opts)
+            opts = opts or {}
+            local state = opts.Default == true
+            local token = 0
+            local suppress = false
+            local raw
+            local function fire(value)
+                state = value == true
+                if suppress or type(opts.Callback) ~= "function" then return end
+                token = token + 1
+                local myToken = token
+                task.spawn(function()
+                    local ok, err = pcall(opts.Callback, state, function()
+                        return state and token == myToken
+                    end)
+                    if not ok then SN:Notify({Title = "Fitur berhenti", Content = tostring(opts.Name or "Toggle") .. ": " .. tostring(err), Duration = 6}) end
+                end)
+            end
+            raw = rawSection:Toggle({Title = tostring(opts.Name or "Toggle"), Desc = opts.Desc, Value = state, Flag = opts.Flag, Callback = fire})
+            local api = { _raw = raw }
+            function api:Get() return state end
+            function api:Set(_, value, silent)
+                state = value == true
+                token = token + 1
+                suppress = true
+                if raw and raw.Set then pcall(raw.Set, raw, state, false, true) end
+                suppress = false
+                if not silent then fire(state) end
+            end
+            if opts.Flag then SN.Flags[opts.Flag] = api end
+            return api
+        end
+
+        function section:CreateSlider(opts)
+            opts = opts or {}
+            local value = tonumber(opts.Default) or tonumber(opts.Min) or 0
+            local suppress = false
+            local function onValue(v)
+                value = tonumber(v) or value
+                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            local raw = rawSection:Slider({
+                Title = tostring(opts.Name or "Slider"), Desc = opts.Desc or (opts.Suffix and ("Unit: " .. tostring(opts.Suffix)) or nil),
+                Value = {Min = tonumber(opts.Min) or 0, Max = tonumber(opts.Max) or 100, Default = value},
+                Step = tonumber(opts.Step) or 1, IsTextbox = true, Callback = onValue, Flag = opts.Flag,
+            })
+            local api = { _raw = raw }
+            function api:Get() return value end
+            function api:Set(_, v, silent)
+                suppress = true
+                if raw and raw.Set then pcall(raw.Set, raw, tonumber(v) or value) end
+                suppress = false
+                value = tonumber(v) or value
+                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            if opts.Flag then SN.Flags[opts.Flag] = api end
+            return api
+        end
+
+        function section:CreateInput(opts)
+            opts = opts or {}
+            local value = tostring(opts.Default or "")
+            local suppress = false
+            local function onValue(v)
+                value = tostring(v or "")
+                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            local raw = rawSection:Input({Title = tostring(opts.Name or "Input"), Desc = opts.Desc, Placeholder = opts.Placeholder or "", Value = value, Callback = onValue, Flag = opts.Flag})
+            local api = { _raw = raw }
+            function api:Get() return value end
+            function api:Set(_, v, silent)
+                suppress = true
+                if raw and raw.Set then pcall(raw.Set, raw, tostring(v or "")) end
+                suppress = false
+                value = tostring(v or "")
+                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            if opts.Flag then SN.Flags[opts.Flag] = api end
+            return api
+        end
+
+        function section:CreateDropdown(opts)
+            opts = opts or {}
+            local options = opts.Options or {}
+            local value = opts.Default
+            local suppress = false
+            local function onValue(v)
+                value = v
+                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, v) end
+            end
+            local raw = rawSection:Dropdown({Title = tostring(opts.Name or "Dropdown"), Desc = opts.Desc, Values = options, Value = value, AllowNone = opts.AllowNone, Callback = onValue, Flag = opts.Flag, SearchBarEnabled = true})
+            local api = { _raw = raw }
+            function api:Get() return value end
+            function api:Set(_, v, silent)
+                value = v
+                suppress = true
+                if raw and raw.Select then pcall(raw.Select, raw, v) end
+                suppress = false
+                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            function api:Refresh(newOptions, keepSelection)
+                options = newOptions or {}
+                if raw and raw.Refresh then pcall(raw.Refresh, raw, options) end
+                if not keepSelection or not table.find(options, value) then value = options[1] end
+            end
+            if opts.Flag then SN.Flags[opts.Flag] = api end
+            return api
+        end
+
+        function section:CreateColorPicker(opts)
+            opts = opts or {}
+            local value = opts.Default or Color3.new(1, 1, 1)
+            local suppress = false
+            local raw = rawSection:Colorpicker({Title = tostring(opts.Name or "Color"), Default = value, Callback = function(c)
+                value = c
+                if not suppress and type(opts.Callback) == "function" then pcall(opts.Callback, c) end
+            end, Flag = opts.Flag})
+            local api = { _raw = raw }
+            function api:Get() return value end
+            function api:Set(_, v, silent)
+                value = v
+                suppress = silent == true
+                if raw and raw.Set then pcall(raw.Set, raw, v) end
+                suppress = false
+                if not silent and type(opts.Callback) == "function" then pcall(opts.Callback, value) end
+            end
+            if opts.Flag then SN.Flags[opts.Flag] = api end
+            return api
+        end
+
+        function section:CreateDivider() return rawSection:Divider() end
+        return section
+    end
+
+    function SN:CreateWindow(opts)
+        opts = opts or {}
+        configFolder = tostring(opts.ConfigFolder or configFolder)
+        autoLoadFile = configFolder .. "/_autoload.txt"
+        local rawWindow = WindUI:CreateWindow({
+            Title = opts.Title or "Zlaix Hub",
+            Author = "Zlaix Hub",
+            Icon = "fish",
+            Theme = "Dark",
+            Folder = configFolder,
+            ToggleKey = opts.ToggleKey or Enum.KeyCode.RightShift,
+            NewElements = true,
+            ScrollBarEnabled = true,
+            HideSearchBar = false,
+            Resizable = true,
+            Size = UDim2.fromOffset(680, 500),
+        })
+        if type(opts.OnClose) == "function" and rawWindow.OnClose then rawWindow:OnClose(opts.OnClose) end
+        windowRef = rawWindow
+        local wrapper = { _raw = rawWindow }
+
+        function wrapper:CreateTab(tabOpts)
+            tabOpts = tabOpts or {}
+            local name = tostring(tabOpts.Name or "Tab")
+            local rawTab = rawWindow:Tab({Title = name, Icon = tabOpts.Icon})
+            local tab = { _raw = rawTab }
+            local defaultSection
+            function tab:CreateSection(title)
+                local rawSection = rawTab:Section({Title = tostring(title or name), Box = true, BoxBorder = true, Opened = true})
+                return makeSectionAdapter(rawSection)
+            end
+            local function getDefaultSection()
+                if not defaultSection then defaultSection = tab:CreateSection(name) end
+                return defaultSection
+            end
+            function tab:CreateParagraph(o) return getDefaultSection():CreateParagraph(o) end
+            function tab:CreateDivider() return getDefaultSection():CreateDivider() end
+            function tab:CreateButton(o) return getDefaultSection():CreateButton(o) end
+            function tab:CreateToggle(o) return getDefaultSection():CreateToggle(o) end
+            function tab:CreateSlider(o) return getDefaultSection():CreateSlider(o) end
+            function tab:CreateInput(o) return getDefaultSection():CreateInput(o) end
+            function tab:CreateDropdown(o) return getDefaultSection():CreateDropdown(o) end
+            function tab:CreateLabel(v) return getDefaultSection():CreateLabel(v) end
+            function tab:CreateStat(o) return getDefaultSection():CreateStat(o) end
+            function tab:CreateProgress(o) return getDefaultSection():CreateProgress(o) end
+            function tab:CreateColorPicker(o) return getDefaultSection():CreateColorPicker(o) end
+            function tab:CreateConfigSection(title)
+                local s = tab:CreateSection(title or "Config Profiles")
+                local selected = "default"
+                local status = s:CreateLabel("Config aktif: default | Auto-load: " .. tostring(currentAutoLoad() or "tidak ada"))
+                s:CreateInput({Name = "Nama Config", Default = "default", Callback = function(v) selected = cleanProfile(v) end})
+                s:CreateButton({Name = "Save Config", Callback = function() SN:Notify({Title = "Config", Content = saveConfig(selected) and ("Tersimpan: " .. selected) or "Gagal menyimpan config", Duration = 3}) end})
+                s:CreateButton({Name = "Load Config", Callback = function() SN:Notify({Title = "Config", Content = loadConfig(selected) and ("Dimuat: " .. selected) or "Config tidak ditemukan", Duration = 3}) end})
+                s:CreateButton({Name = "Set Auto-Load", Callback = function() local ok = setAutoLoad(selected) status:SetText("Auto-load: " .. selected) SN:Notify({Title = "Config", Content = ok and ("Auto-load: " .. selected) or "Gagal mengatur auto-load", Duration = 3}) end})
+                s:CreateButton({Name = "Remove Auto-Load", Callback = function() local ok = removeAutoLoad() status:SetText("Auto-load: tidak ada") SN:Notify({Title = "Config", Content = ok and "Auto-load dihapus" or "Tidak ada auto-load", Duration = 3}) end})
+                return s
+            end
+            function tab:Select() return wrapper:SelectTab(name) end
+            tabsByName[name] = tab
+            return tab
+        end
+
+        function wrapper:SelectTab(name)
+            local tab = tabsByName[tostring(name)]
+            if tab and tab._raw and tab._raw.Select then tab._raw:Select() return true end
+            return false
+        end
+        function wrapper:SaveConfig(name) return saveConfig(name or "default") end
+        function wrapper:LoadConfig(name)
+            name = name or currentAutoLoad() or "default"
+            return loadConfig(name), name
+        end
+        function wrapper:GetAutoLoadConfig() return currentAutoLoad() end
+        function wrapper:SetToggleKey(key) if rawWindow.SetToggleKey then rawWindow:SetToggleKey(key) end end
+        function wrapper:SetEventTimersText(_) end
+        function wrapper:SetEventTimersVisible(_) end
+        function wrapper:Destroy() if rawWindow.Destroy then return rawWindow:Destroy() end end
+        return wrapper
+    end
+
+    return SN
+end)()
+
+-- Fisch gameplay hub; WindUI controls the complete visible interface.
 if game.PlaceId ~= 16732694052 then return end
 if type(getgenv().SNHubStop)=="function" then pcall(getgenv().SNHubStop) end
 if type(getgenv().SNFischmasCleanup)=="function" then pcall(getgenv().SNFischmasCleanup) end
