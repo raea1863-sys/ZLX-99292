@@ -3281,8 +3281,18 @@ local totemTab = Window:CreateTab({Name="Totems",Icon="sun"})
 local enchantTab = Window:CreateTab({Name="Enchant",Icon="gem"})
 local eventTab = Window:CreateTab({Name="Events",Icon="star"})
 local fishInfoTab = Window:CreateTab({Name="Fish Finder",Icon="search"})
+-- Create every navigation item up front. On mobile the sidebar can be
+-- measured before the later feature modules finish loading; creating these
+-- tabs here prevents Fun/Visuals from disappearing when a later module yields.
+local funTab = Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
+local visualsTab = Window:CreateTab({Name="Visuals",Icon="sun",Group="UTILITY"})
 local infoTab = Window:CreateTab({Name="Info",Icon="info"})
 local settingsTab = Window:CreateTab({Name="Settings",Icon="settings",Group="UTILITY"})
+-- Keep a visible card in Spear even if an optional game module is unavailable.
+-- The detailed controls below are added to the same tab afterward.
+local spearLoadCard=spearTab:CreateParagraph({Title="Spear",Content="Memuat kontrol spear... Jika modul spear game tidak tersedia, statusnya akan ditampilkan di sini tanpa membuat tab kosong."})
+local funLoadCard=funTab:CreateParagraph({Title="Fun",Content="Memuat rod skin, VFX, animasi, halo, bobber, dan lantern..."})
+local visualsLoadCard=visualsTab:CreateParagraph({Title="Visuals",Content="Memuat pengaturan visual..."})
 local status = fishTab:CreateLabel("Status: siap")
 local cashStat = infoTab:CreateStat({Name="C$",Value=0})
 local levelStat = infoTab:CreateStat({Name="Level",Value=0})
@@ -4283,7 +4293,17 @@ local function withPurchase(action)
     if not ok then return false,tostring(result) end
     return result,detail
 end
-local poi=workspace:WaitForChild("active"):WaitForChild("OceanPOI's")
+-- Streaming can expose the POI folder a little later on Android. Do not
+-- block the entire UI while waiting for an optional navigation folder.
+local activeWorkspace=workspace:FindFirstChild("active")
+local poi=activeWorkspace and activeWorkspace:FindFirstChild("OceanPOI's")
+local function findPoiChild(name)
+    if not (poi and poi.Parent) then
+        activeWorkspace=workspace:FindFirstChild("active")
+        poi=activeWorkspace and activeWorkspace:FindFirstChild("OceanPOI's")
+    end
+    return poi and poi:FindFirstChild(tostring(name))
+end
 -- Destination catalog: real region bounds, POIs and streamed spawn points.
 do
     local catalog={}
@@ -4682,7 +4702,7 @@ local function getRod()
     local interactables=workspace.world:FindFirstChild("interactables")
     local model=interactables and interactables:FindFirstChild(chosenRod)
     if not model then
-        local marker=poi:FindFirstChild(tostring(data.From))
+        local marker=findPoiChild(data.From)
         if marker then teleportTo(marker.Position) task.wait(1) end
         model=interactables and interactables:FindFirstChild(chosenRod)
     end
@@ -6208,7 +6228,7 @@ local function questNpc(data,raw)
     if not location then
         for _,entry in ipairs(data.NavigationTargets or {}) do if entry.Zone then location=entry.Zone break end end
     end
-    local marker=location and poi:FindFirstChild(location)
+    local marker=location and findPoiChild(location)
     if marker then
         local ok=teleportTo(marker.Position)
         if ok then
@@ -6421,7 +6441,9 @@ local totemInfo=totemTab:CreateParagraph({Title="Totem terpilih",Content="Pilih 
 local function totemDetails()
     local data=itemCatalog[chosenTotem]
     local price=data and tonumber(data.Price)
-    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
+    local world=workspace:FindFirstChild("world")
+    local interactables=world and world:FindFirstChild("interactables")
+    local model=interactables and interactables:FindFirstChild(chosenTotem)
     totemInfo:SetContent("Harga: "..(price and tostring(price).." C$" or "quest/event/toko khusus").." | Lokasi: "..(model and "termuat" or "belum termuat").."\n"..tostring(data and (data.EquippedHint or data.Hint) or ""))
 end
 totemTab:CreateDropdown({Name="Pilih Totem ("..tostring(#totemNames)..")",Options=totemNames,Default=chosenTotem,Flag="TotemTarget",Callback=function(v)
@@ -6441,7 +6463,9 @@ local function buyTotem()
         SN:Notify({Title="Uang kurang",Content=chosenTotem.." perlu "..tostring(price*totemAmount).." C$; tersedia "..tostring(cash.Value),Duration=7})
         return false,"uang tidak cukup"
     end
-    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
+    local world=workspace:FindFirstChild("world")
+    local interactables=world and world:FindFirstChild("interactables")
+    local model=interactables and interactables:FindFirstChild(chosenTotem)
     if not model then return false,"lokasi pembelian belum termuat di server ini" end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
@@ -6775,7 +6799,6 @@ end
 
 -- Reversible visual overrides and protection against known creature mechanics.
 do
-    local visualsTab=Window:CreateTab({Name="Visuals",Icon="sun"})
     local Lighting=game:GetService("Lighting")
     local brightOn=false
     local brightness=3
@@ -7061,6 +7084,9 @@ do
     end
     getgenv().SNHubVisualTab=visualsTab
     getgenv().SNHubSurvivalTab=survivalTab
+    if visualsLoadCard then
+        visualsLoadCard:SetContent("Visual settings siap. Gunakan kartu di bawah untuk Fullbright, fog, dan perlindungan visual; semua kartu mendukung scroll Android.")
+    end
     task.spawn(function()
         local failures=0
         while alive() do
@@ -7088,6 +7114,11 @@ pcall(function()
     spearCatalog=require(RS.shared.modules.library.spears)
 end)
 local spearRF=net:FindFirstChild("RF/SpearFishing/Minigame")
+if spearLoadCard then
+    spearLoadCard:SetContent((stabController and spearRF and spearCatalog)
+        and "Kontrol spear siap. Pilih spear, atur target, lalu aktifkan Auto Spear Berulang."
+        or "Modul spear game tidak tersedia di sesi ini. Tab tetap aktif dan aman; fitur akan muncul otomatis bila modul game tersedia.")
+end
 local spearStatus=spearTab:CreateLabel("Spear: siap")
 local spearAttempts=spearTab:CreateStat({Name="Percobaan spear",Value=0})
 local spearCompleted=spearTab:CreateStat({Name="Minigame spear selesai",Value=0})
@@ -7423,7 +7454,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
             end
             return moveToBank(zone.Name)
         end
-        local marker=poi:FindFirstChild(place)
+        local marker=findPoiChild(place)
         if marker then return teleportTo(marker.Position) end
         return false,"lokasi "..place.." belum ada di map aktif"
     end)
@@ -7605,10 +7636,21 @@ pcall(function()
     end
 end)
 local newFishingZones=setmetatable({},{__mode="k"})
-local newZoneConnection=workspace.zones.fishing.ChildAdded:Connect(function(zone)
+local fishingZonesFolder=workspace:FindFirstChild("zones") and workspace.zones:FindFirstChild("fishing")
+local function getFishingZonesFolder()
+    if not (fishingZonesFolder and fishingZonesFolder.Parent) then
+        local zones=workspace:FindFirstChild("zones")
+        fishingZonesFolder=zones and zones:FindFirstChild("fishing")
+    end
+    return fishingZonesFolder
+end
+local newZoneConnection=fishingZonesFolder and fishingZonesFolder.ChildAdded:Connect(function(zone)
     if alive() and zone:IsA("BasePart") then newFishingZones[zone]=true end
+end) or nil
+task.spawn(function()
+    while alive() do task.wait(1) end
+    if newZoneConnection then newZoneConnection:Disconnect() end
 end)
-task.spawn(function() while alive() do task.wait(1) end newZoneConnection:Disconnect() end)
 local selectedEvent="Auto"
 local followedZone
 local eventBoat
@@ -7644,7 +7686,8 @@ end
 local function activeEvents()
     local options={"Auto"}
     local seen={}
-    for _,zone in ipairs(workspace.zones.fishing:GetChildren()) do
+    local folder=getFishingZonesFolder()
+    for _,zone in ipairs(folder and folder:GetChildren() or {}) do
         if zone:IsA("BasePart") and not seen[zone.Name] then
             seen[zone.Name]=true
             table.insert(options,zone.Name)
@@ -7656,7 +7699,8 @@ end
 local eventDropdown=eventTab:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
 eventTab:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
 local function pickEvent()
-    local folder=workspace.zones.fishing
+    local folder=getFishingZonesFolder()
+    if not folder then return nil end
     if followedZone and followedZone:IsDescendantOf(folder) and (selectedEvent=="Auto" or followedZone.Name==selectedEvent) then return followedZone end
     local best,score
     for _,zone in ipairs(folder:GetChildren()) do
@@ -7719,7 +7763,8 @@ local function spawnFreeBoat()
     if h.SeatPart then h.Sit=false task.wait(0.2) end
     if h.SeatPart then return false,"kursi belum terlepas" end
     local nearest,range
-    for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
+    local npcsFolder=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
+    for _,npc in ipairs(npcsFolder and npcsFolder:GetDescendants() or {}) do
         if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
             local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
             if part then
@@ -7734,7 +7779,7 @@ local function spawnFreeBoat()
             local moved=travel("Moosewood")
             if moved then
                 task.wait(0.5)
-                for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
+                for _,npc in ipairs(npcsFolder and npcsFolder:GetDescendants() or {}) do
                     if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
                         local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
                         if part then nearest=part range=(root.Position-part.Position).Magnitude break end
@@ -7883,7 +7928,8 @@ local autoEventToggle=eventTab:CreateToggle({Name="Auto Event + TP Kapal + Fishi
             task.wait(0.25)
         else
         local zone=current
-        if not zone or not zone:IsDescendantOf(workspace.zones.fishing) or os.clock()-scanAt>1 then
+        local liveFishingFolder=getFishingZonesFolder()
+        if not zone or not liveFishingFolder or not zone:IsDescendantOf(liveFishingFolder) or os.clock()-scanAt>1 then
             scanAt=os.clock()
             zone=pickEvent()
             local options=activeEvents()
@@ -8025,7 +8071,6 @@ end
 -- Unlocks & visually equips ALL 762 Rod Skins, 49 Halos, 478 Bobbers, 167 Lanterns!
 -- =====================================================
 do
-    local funTab=Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
     local rodSkinSec=funTab:CreateSection("Rod Skin Changer Overhaul",1)
     local otherSkinSec=funTab:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
 
@@ -9196,6 +9241,9 @@ do
         if S.origUpdateSkins and RodSkinsEquipMod then RodSkinsEquipMod.UpdateSkins=S.origUpdateSkins S.origUpdateSkins=nil end
         pcall(setUnlockAllRodSkins,false)
         pcall(setUnlockAllCosmetics,false)
+    end
+    if funLoadCard then
+        funLoadCard:SetContent("Fun tab siap: rod skin, animasi idle/walk, VFX cast, SFX, halo, bobber, dan lantern. Scroll sampai bawah untuk melihat semua kartu.")
     end
 end
 
