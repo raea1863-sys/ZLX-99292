@@ -9163,7 +9163,7 @@ do
         if bobVal and bobVal:IsA("StringValue") then pcall(function() bobVal.Value=bobberName end) end
     end
 
-    local function setUnlockAllCosmetics(on)
+    S.setUnlockAllCosmetics=function(on)
         S.unlockCosmetics=on
         local dataFolder=CharMod and CharMod.WaitDataFolder(player)
         local pd=dcRef and dcRef.PlayerDataReplicator and dcRef.PlayerDataReplicator.Data
@@ -9247,7 +9247,7 @@ do
         end
     end
 
-    otherSkinControlSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=setUnlockAllCosmetics})
+    otherSkinControlSec:CreateToggle({Name="Unlock All Halos, Bobbers & Lanterns (Equipment Bag)",Default=false,Flag="FunUnlockAllCosmetics",Callback=S.setUnlockAllCosmetics})
     otherSkinControlSec:CreateDropdown({Name="Pilih Bobber ("..#allBobbers..")",Options=allBobbers,Default=S.chosenBobber,Flag="FunBobberPick",Callback=function(v) S.chosenBobber=v end})
     otherSkinControlSec:CreateButton({Name="Equip Bobber Terpilih (Visual 3D + VFX)",Callback=function()
         if S.chosenBobber=="" then return end
@@ -9267,15 +9267,15 @@ do
         SN:Notify({Title="Lantern Changer",Content="Lantern 3D terpasang: "..S.chosenLantern,Duration=4})
     end})
 
-    local prevCleanup=getgenv().SNHubEffectsCleanup
+    S.prevCleanup=getgenv().SNHubEffectsCleanup
     getgenv().SNHubEffectsCleanup=function()
-        if type(prevCleanup)=="function" then pcall(prevCleanup) end
+        if type(S.prevCleanup)=="function" then pcall(S.prevCleanup) end
         for _,c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
         table.clear(S.conns)
         if S.origStartReel and reelController then reelController.StartReel=S.origStartReel S.origStartReel=nil end
         if S.origUpdateSkins and RodSkinsEquipMod then RodSkinsEquipMod.UpdateSkins=S.origUpdateSkins S.origUpdateSkins=nil end
         pcall(setUnlockAllRodSkins,false)
-        pcall(setUnlockAllCosmetics,false)
+        pcall(S.setUnlockAllCosmetics,false)
     end
     if funLoadCard then
         funLoadCard:SetContent("Fun tab siap: rod skin, animasi idle/walk, VFX cast, SFX, halo, bobber, dan lantern. Scroll sampai bawah untuk melihat semua kartu.")
