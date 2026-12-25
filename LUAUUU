@@ -166,10 +166,11 @@ local SN = (function()
 		local function canParentGui(parent)
 			if not parent then return false end
 			local ok, probe = pcall(function()
-				local folder = Instance.new("Folder")
-				folder.Name = "SNGuiParentProbe"
-				folder.Parent = parent
-				return folder
+				local gui = Instance.new("ScreenGui")
+				gui.Name = "SNGuiParentProbe"
+				gui.ResetOnSpawn = false
+				gui.Parent = parent
+				return gui
 			end)
 			if ok and probe then
 				pcall(function() probe:Destroy() end)
@@ -425,7 +426,11 @@ local SN = (function()
 		local function attachSmoothScroll(sf, stepPx, isVisFn)
 			local state = { target = 0, active = false, hovered = false }
 			smoothTargets[sf] = state
-			sf.ScrollingEnabled = false
+			-- Let Roblox handle touch gestures on phones/tablets. The old custom
+			-- drag path disabled native scrolling and depended on InputChanged
+			-- bubbling from child controls, which Delta Android does not guarantee.
+			local nativeTouchScroll = UserInputService.TouchEnabled
+			sf.ScrollingEnabled = nativeTouchScroll
 			sf.MouseEnter:Connect(function() state.hovered = true end)
 			sf.MouseLeave:Connect(function() state.hovered = false end)
 			local touchActive = false
@@ -443,7 +448,7 @@ local SN = (function()
 				ensureSmoothLoop()
 			end
 			sf.InputBegan:Connect(function(inp)
-				if inp.UserInputType == Enum.UserInputType.Touch then
+				if not nativeTouchScroll and inp.UserInputType == Enum.UserInputType.Touch then
 					touchActive = true
 					touchStartY = inp.Position.Y
 					touchBaseY = state.target
@@ -471,7 +476,7 @@ local SN = (function()
 					end
 				elseif barDrag and inp.UserInputType == Enum.UserInputType.MouseMovement then
 					updateFromBarY(UserInputService:GetMouseLocation().Y)
-				elseif touchActive and inp.UserInputType == Enum.UserInputType.Touch then
+				elseif not nativeTouchScroll and touchActive and inp.UserInputType == Enum.UserInputType.Touch then
 					local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
 					local dy = touchStartY - inp.Position.Y
 					state.target = math.clamp(touchBaseY + dy, 0, maxY)
@@ -480,7 +485,7 @@ local SN = (function()
 				end
 			end))
 			gConn(UserInputService.InputEnded:Connect(function(inp)
-				if inp.UserInputType == Enum.UserInputType.Touch then
+				if not nativeTouchScroll and inp.UserInputType == Enum.UserInputType.Touch then
 					touchActive = false
 				elseif inp.UserInputType == Enum.UserInputType.MouseButton1 then
 					barDrag = false
@@ -871,6 +876,7 @@ local SN = (function()
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			ScrollBarThickness = 2,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ScrollBarImageColor3 = Color3.fromRGB(64, 68, 82),
 			ScrollBarImageTransparency = 0.35,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -880,10 +886,11 @@ local SN = (function()
 		local sideLay = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sideScroll)
 		local clampSideScroll = attachSmoothScroll(sideScroll, 62, function() return isWinOpen end)
 		local function syncSideCanvas()
-			sideScroll.CanvasSize = UDim2.new(0, 0, 0, sideLay.AbsoluteContentSize.Y + 26)
-			clampSideScroll()
+			sideScroll.CanvasSize = UDim2.new(0, 0, 0, sideLay.AbsoluteContentSize.Y + 30)
+			task.defer(clampSideScroll)
 		end
 		sideLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncSideCanvas)
+		task.defer(syncSideCanvas)
 
 		local sideDiv = mk("Frame", {
 			Position = UDim2.new(0, 186, 0, 4),
@@ -1058,7 +1065,7 @@ local SN = (function()
 
 			-- Choose optimal window base dimensions for device
 			if isPortraitMode then
-				winW = math.clamp(math.floor(vw - 16), 340, 520)
+				winW = math.clamp(math.floor(vw - 16), 300, 520)
 				winH = math.clamp(math.floor(vh - 108), 380, 620)
 				currentSideW = 144
 			elseif isPhone then
@@ -1285,6 +1292,9 @@ local SN = (function()
 				LayoutOrder = 2,
 			}, wrap)
 			local listLay = mk("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, listBox)
+			listLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+				task.defer(syncSideCanvas)
+			end)
 
 			hdr.MouseEnter:Connect(function() tw(gLbl, 0.14, { TextColor3 = P.Text }) end)
 			hdr.MouseLeave:Connect(function() tw(gLbl, 0.14, { TextColor3 = P.Group }) end)
@@ -1971,6 +1981,7 @@ local SN = (function()
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				ScrollBarThickness = 3,
+				ScrollingDirection = Enum.ScrollingDirection.Y,
 				ScrollBarImageColor3 = Color3.fromRGB(68, 72, 86),
 				ScrollBarImageTransparency = 0.25,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
@@ -2003,6 +2014,7 @@ local SN = (function()
 			local rightLay = mk("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, rightCol)
 
 			local function syncPageCanvas()
+				if not page.Parent or not colsHolder.Parent then return end
 				local totalH
 				if isPortraitMode then
 					local lH = leftLay.AbsoluteContentSize.Y
@@ -2014,8 +2026,10 @@ local SN = (function()
 					totalH = math.max(leftLay.AbsoluteContentSize.Y, rightLay.AbsoluteContentSize.Y)
 				end
 				colsHolder.Size = UDim2.new(1, 0, 0, totalH + 8)
-				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 34)
-				clampPageScroll()
+				-- Include the column holder and both UIPadding edges, with a small
+				-- touch-safe tail so the last control can scroll fully into view.
+				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 42)
+				task.defer(clampPageScroll)
 			end
 			leftLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
@@ -2049,6 +2063,7 @@ local SN = (function()
 				defaultSec = nil,
 			}
 			table.insert(allTabs, tabObj)
+			task.defer(syncSideCanvas)
 			applyColMode(isPortraitMode)
 			table.insert(searchIndex, { tab = name, label = "Tab: " .. name, lower = string.lower(name) })
 
@@ -2145,6 +2160,13 @@ local SN = (function()
 					LayoutOrder = 1,
 				}, card)
 				local secLay = mk("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, secBody)
+				secLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+					task.defer(syncPageCanvas)
+					task.delay(0.05, syncPageCanvas)
+				end)
+				card:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+					task.defer(syncPageCanvas)
+				end)
 
 				hdr.MouseEnter:Connect(function() tw(hLbl, 0.14, { TextColor3 = Color3.fromRGB(255, 255, 255) }) end)
 				hdr.MouseLeave:Connect(function() tw(hLbl, 0.14, { TextColor3 = Color3.fromRGB(218, 222, 232) }) end)
@@ -3210,6 +3232,9 @@ end)()
 
 -- Fisch gameplay hub; custom UI from the user-provided file.
 if game.PlaceId ~= 16732694052 then return end
+if type(getgenv)~="function" then
+    getgenv=function() return _G end
+end
 if type(getgenv().SNHubStop)=="function" then pcall(getgenv().SNHubStop) end
 if type(getgenv().SNFischmasCleanup)=="function" then pcall(getgenv().SNFischmasCleanup) end
 if type(getgenv().SNHubEffectsCleanup)=="function" then pcall(getgenv().SNHubEffectsCleanup) end
@@ -3230,6 +3255,41 @@ local CollectionService = game:GetService("CollectionService")
 local player = Players.LocalPlayer
 local net = RS:WaitForChild("packages"):WaitForChild("Net")
 local events = RS:WaitForChild("events")
+local function activatePrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then
+        return false, "prompt tidak aktif"
+    end
+    if type(fireproximityprompt)=="function" then
+        local ok,err=pcall(fireproximityprompt,prompt)
+        if ok then return true end
+    end
+    local began,beginErr=pcall(function() prompt:InputHoldBegin() end)
+    if not began then return false, "ProximityPrompt fallback gagal: "..tostring(beginErr) end
+    task.wait(math.max(0.05,tonumber(prompt.HoldDuration) or 0))
+    local ended,endErr=pcall(function() prompt:InputHoldEnd() end)
+    if not ended then return false, "ProximityPrompt fallback gagal: "..tostring(endErr) end
+    return true
+end
+local function activateGuiButton(button)
+    if not button or not button:IsA("GuiButton") or not button.Visible then
+        return false, "tombol tidak tersedia"
+    end
+    if type(firesignal)~="function" then
+        return false, "executor tidak menyediakan firesignal untuk aktivasi tombol dialog"
+    end
+    local ok,err=pcall(firesignal,button.Activated)
+    if ok then return true end
+    return false, "aktivasi tombol gagal: "..tostring(err)
+end
+local function hasNetworkOwnership(part)
+    if not part then return false end
+    if type(isnetworkowner)=="function" then
+        local ok,owned=pcall(isnetworkowner,part)
+        if ok then return owned==true end
+    end
+    local ok,owner=pcall(function() return part:GetNetworkOwner() end)
+    return ok and owner==player
+end
 local castRF = net:FindFirstChild("RF/FishingRod/Cast")
 local shakeRE = net:FindFirstChild("RE/LureShake/Shake")
 local sellRF = events:FindFirstChild("SellAll")
@@ -3268,35 +3328,35 @@ local infoTab = Window:CreateTab({Name="Info",Icon="info"})
 local settingsTab = Window:CreateTab({Name="Settings",Icon="settings",Group="UTILITY"})
 -- Register every late-built page before any game-data lookup. On mobile, streamed
 -- folders can arrive later; navigation should remain present while modules load.
-local christmasTab = Window:CreateTab({Name="Christmas",Icon="gift",Group="FISCHMAS"})
-local inventoryTab = Window:CreateTab({Name="Inventory",Icon="package",Group="UTILITY"})
-local visualsTab = Window:CreateTab({Name="Visuals",Icon="sun"})
-local funTab = Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
-local initStatus = {}
-local function registerInitStatus(name, tab)
+local mobileSupport = {tabs={},initStatus={}}
+mobileSupport.tabs.Christmas = Window:CreateTab({Name="Christmas",Icon="gift",Group="FISCHMAS"})
+mobileSupport.tabs.Inventory = Window:CreateTab({Name="Inventory",Icon="package",Group="UTILITY"})
+mobileSupport.tabs.Visuals = Window:CreateTab({Name="Visuals",Icon="sun"})
+mobileSupport.tabs.Fun = Window:CreateTab({Name="Fun",Icon="sparkles",Group="FUN"})
+function mobileSupport.registerInitStatus(name, tab)
     local card = tab:CreateSection("Status Modul", 1)
     local paragraph = card:CreateParagraph({Title=name, Content="Memuat fitur..."})
-    initStatus[name] = {paragraph=paragraph, ready=false}
+    mobileSupport.initStatus[name] = {paragraph=paragraph, ready=false}
     task.delay(30, function()
-        local state = initStatus[name]
+        local state = mobileSupport.initStatus[name]
         if state and not state.ready then
             pcall(function() state.paragraph:SetContent("Pemuatan masih berlangsung. Tab tetap tersedia; periksa console executor bila status ini tidak berubah.") end)
         end
     end)
 end
-local function markInitStatus(name, message)
-    local state = initStatus[name]
+function mobileSupport.markInitStatus(name, message)
+    local state = mobileSupport.initStatus[name]
     if not state then return end
     state.ready = true
     pcall(function() state.paragraph:SetContent(message or "Fitur berhasil dimuat.") end)
 end
-registerInitStatus("Spear", spearTab)
-registerInitStatus("Events", eventTab)
-registerInitStatus("Christmas", christmasTab)
-registerInitStatus("Inventory", inventoryTab)
-registerInitStatus("Visuals", visualsTab)
-registerInitStatus("Fun", funTab)
-local function getFishingZones()
+mobileSupport.registerInitStatus("Spear", spearTab)
+mobileSupport.registerInitStatus("Events", eventTab)
+mobileSupport.registerInitStatus("Christmas", mobileSupport.tabs.Christmas)
+mobileSupport.registerInitStatus("Inventory", mobileSupport.tabs.Inventory)
+mobileSupport.registerInitStatus("Visuals", mobileSupport.tabs.Visuals)
+mobileSupport.registerInitStatus("Fun", mobileSupport.tabs.Fun)
+function mobileSupport.getFishingZones()
     local zones = workspace:FindFirstChild("zones")
     return zones and zones:FindFirstChild("fishing") or nil
 end
@@ -3478,7 +3538,7 @@ local function snapBobberToWater(r,b)
     b.AssemblyLinearVelocity=Vector3.zero
     b.AssemblyAngularVelocity=Vector3.zero
     player:SetAttribute("SNInstantCastSnap",tostring(target))
-    player:SetAttribute("SNInstantCastOwned",type(isnetworkowner)=="function" and isnetworkowner(b) or false)
+    player:SetAttribute("SNInstantCastOwned",hasNetworkOwnership(b))
     return true
 end
 
@@ -3559,7 +3619,7 @@ local function tryCast()
                         placedAt=os.clock()
                         player:SetAttribute("SNInstantCastSeconds",placedAt-lastCast)
                     end
-                    if os.clock()-placedAt>0.35 and ((type(isnetworkowner)=="function" and isnetworkowner(b)) or os.clock()-placedAt>1.2) then break end
+                    if os.clock()-placedAt>0.35 and (hasNetworkOwnership(b) or os.clock()-placedAt>1.2) then break end
                 end
                 RunService.Heartbeat:Wait()
             end
@@ -4257,7 +4317,6 @@ local function approachShop(model,handle,prompt)
     return true
 end
 local function confirmPurchase(name,amount)
-    if type(firesignal)~="function" then return false,"executor tidak mendukung konfirmasi tombol" end
     local started=os.clock()
     while alive() and os.clock()-started<5 do
         local over=player.PlayerGui:FindFirstChild("over")
@@ -4269,8 +4328,7 @@ local function confirmPurchase(name,amount)
             if input and input:IsA("TextBox") and input.Visible then input.Text=tostring(amount or 1) end
             task.wait()
             if not alive() then return false,"dihentikan" end
-            firesignal(confirm.Activated)
-            return true
+            return activateGuiButton(confirm)
         end
         task.wait(0.05)
     end
@@ -4302,7 +4360,7 @@ local function withPurchase(action)
 end
 -- POI folders are streamed and may not exist yet on mobile executors. Never
 -- block the rest of UI construction waiting for optional teleport markers.
-local function poiChild(name)
+function mobileSupport.poiChild(name)
     local active = workspace:FindFirstChild("active")
     local poiFolder = active and active:FindFirstChild("OceanPOI's")
     return poiFolder and poiFolder:FindFirstChild(tostring(name)) or nil
@@ -4705,7 +4763,7 @@ local function getRod()
     local interactables=workspace.world:FindFirstChild("interactables")
     local model=interactables and interactables:FindFirstChild(chosenRod)
     if not model then
-        local marker=poiChild(data.From)
+        local marker=mobileSupport.poiChild(data.From)
         if marker then teleportTo(marker.Position) task.wait(1) end
         model=interactables and interactables:FindFirstChild(chosenRod)
     end
@@ -4715,11 +4773,12 @@ local function getRod()
     end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
-    if not (handle and prompt and type(fireproximityprompt)=="function") then return false,"prompt rod tidak tersedia" end
+    if not (handle and prompt) then return false,"prompt rod tidak tersedia" end
     local moved,why=approachShop(model,handle,prompt)
     if not moved then return false,why end
     task.wait(0.5)
-    fireproximityprompt(prompt)
+    local promptOk,promptErr=activatePrompt(prompt)
+    if not promptOk then return false,promptErr end
     local confirmed,reason=confirmPurchase(chosenRod,1)
     if not confirmed then return false,reason end
     local started=os.clock()
@@ -4876,7 +4935,7 @@ return function(D,Model)
     local quests=D.quests or {}
     local shared=D.questShared
     local library=D.library or {}
-    local tab=christmasTab
+    local tab=mobileSupport.tabs.Christmas
     local catalog={}
     local displayToId={}
     local selectedSeries="Fischmas26/Santa"
@@ -5077,7 +5136,7 @@ return function(D,Model)
     for i,reward in ipairs(calendar and calendar.Days or {}) do table.insert(dayOptions,string.format("%02d · %s",i,reward.Name)) end
     advent:CreateDropdown({Name="Hari Kalender",Options=dayOptions,Default=dayOptions[selectedDay],Flag="FischmasAdventDay",Callback=function(v) selectedDay=tonumber(tostring(v):match("^(%d+)")) or 1 end})
     local dayInfo=advent:CreateParagraph({Title="Hadiah Hari Terpilih",Content="..."})
-    local bag=inventoryTab:CreateSection("Inventaris Ikan",1)
+    local bag=mobileSupport.tabs.Inventory:CreateSection("Inventaris Ikan",1)
     local totalFish=bag:CreateStat({Name="Jumlah ikan di tas",Value=0})
     local totalSlots=bag:CreateStat({Name="Slot item terdeteksi",Value=0})
     local mutationFish=bag:CreateStat({Name="Ikan dengan mutation",Value=0})
@@ -5094,7 +5153,7 @@ return function(D,Model)
     bag:CreateDropdown({Name="Kategori Inventaris",Options={"Ikan","Item lain","Semua"},Default="Ikan",Flag="InventoryCategory",Callback=function(v) inventoryCategory=v end})
     bag:CreateToggle({Name="Hanya Ikan Mutation / Shiny",Default=false,Flag="InventoryMutated",Callback=function(on) onlyMutated=on end})
     bag:CreateToggle({Name="Notifikasi Ikan Masuk",Default=false,Flag="InventoryNotify",Callback=function(on) inventoryNotify=on end})
-    local history=inventoryTab:CreateSection("Log Hasil & Mutation",2)
+    local history=mobileSupport.tabs.Inventory:CreateSection("Log Hasil & Mutation",2)
     local logInfo=history:CreateParagraph({Title="Perubahan Inventaris",Content="Belum ada ikan baru sejak modul dimulai."})
     history:CreateParagraph({Title="Arti Log",Content="Nama, Mutation, Shiny, Sparkling, berat dan Stack dibaca dari data item. Ikan masuk dari hadiah/trade juga dicatat sebagai masuk inventaris; tidak otomatis dianggap tangkapan pancing."})
     history:CreateButton({Name="Bersihkan Log Sesi",Callback=function() table.clear(log) arrivals=0 end})
@@ -5338,9 +5397,7 @@ return function(D,Model)
         if not prompt or not prompt.Enabled then return false,"prompt belum aktif" end
         local ok,why=santaMove(instance,false)
         if not ok then return false,why end
-        if type(fireproximityprompt)~="function" then return false,"executor tidak mendukung prompt" end
-        fireproximityprompt(prompt)
-        return true
+        return activatePrompt(prompt)
     end
     local function santaNpc(name)
         local npcs=workspace.world and workspace.world:FindFirstChild("npcs")
@@ -5361,7 +5418,6 @@ return function(D,Model)
         return nil
     end
     local function santaResponse(preferredPhrase)
-        if type(firesignal)~="function" then return false end
         local gui=player:FindFirstChild("PlayerGui")
         local fallback
         for _,button in ipairs(gui and gui:GetDescendants() or {}) do
@@ -5369,8 +5425,7 @@ return function(D,Model)
                 local raw=button.Text:gsub("<[^>]+>","")
                 local value=raw:lower()
                 if preferredPhrase and preferredPhrase~="" and string.find(value,string.lower(preferredPhrase),1,true) then
-                    firesignal(button.MouseButton1Click)
-                    return true
+                    return activateGuiButton(button)
                 end
                 if not fallback and not (value:find("goodbye",1,true) or value:find("leave",1,true) or value:find("never mind",1,true) or value:find("bye",1,true)) then
                     fallback=button
@@ -5378,8 +5433,7 @@ return function(D,Model)
             end
         end
         if fallback then
-            firesignal(fallback.MouseButton1Click)
-            return true
+            return activateGuiButton(fallback)
         end
         return false
     end
@@ -5402,7 +5456,7 @@ return function(D,Model)
         return false
     end
     local function santaFindFishZone(fishName,wantedZone)
-        local fishing=getFishingZones()
+        local fishing=mobileSupport.getFishingZones()
         if not fishing then return nil,false end
         local function matchRadar(zone,lowTarget)
             for _,gui in ipairs(zone:GetChildren()) do
@@ -5794,7 +5848,7 @@ return function(D,Model)
     local function scanLiveRadars()
         table.clear(radarLabelToZone)
         local opts={}
-        local fz=getFishingZones()
+        local fz=mobileSupport.getFishingZones()
         for _,z in ipairs(fz and fz:GetChildren() or {}) do
             if z:IsA("BasePart") then
                 for _,gui in ipairs(z:GetChildren()) do
@@ -6158,12 +6212,12 @@ end
 end)()
     local mountOk, mountErr = pcall(mount, {SN=SN,Window=Window,RS=RS,player=player,alive=alive,CollectionService=CollectionService,library=library,quests=questCatalog,questShared=questShared,moveToBank=moveToBank,zoneDropdown=zoneDropdown,autoFishingToggle=autoFishingToggle}, model)
     if mountOk then
-        markInitStatus("Christmas", "Fitur Christmas sudah dimuat.")
-        markInitStatus("Inventory", "Fitur inventory sudah dimuat.")
+        mobileSupport.markInitStatus("Christmas", "Fitur Christmas sudah dimuat.")
+        mobileSupport.markInitStatus("Inventory", "Fitur inventory sudah dimuat.")
     else
         local message = "Pemuatan gagal: " .. tostring(mountErr)
-        markInitStatus("Christmas", message)
-        markInitStatus("Inventory", message)
+        mobileSupport.markInitStatus("Christmas", message)
+        mobileSupport.markInitStatus("Inventory", message)
         warn("[SN] Modul Christmas/Inventory: " .. tostring(mountErr))
     end
 end
@@ -6239,7 +6293,7 @@ local function questNpc(data,raw)
     if not location then
         for _,entry in ipairs(data.NavigationTargets or {}) do if entry.Zone then location=entry.Zone break end end
     end
-    local marker=location and poiChild(location)
+    local marker=location and mobileSupport.poiChild(location)
     if marker then
         local ok=teleportTo(marker.Position)
         if ok then
@@ -6263,7 +6317,8 @@ local function questConversation(id,finished)
     if not (prompt and part) then return false,"NPC quest belum termuat" end
     local moved,why=approachShop(npc,part,prompt)
     if not moved then return false,why end
-    fireproximityprompt(prompt)
+    local promptOk,promptErr=activatePrompt(prompt)
+    if not promptOk then return false,promptErr end
     local started=os.clock()
     while alive() and questRunning and os.clock()-started<20 do
         local roots={player.PlayerGui,player.Character}
@@ -6272,7 +6327,8 @@ local function questConversation(id,finished)
                 if button:IsA("TextButton") and button.Visible and button:FindFirstAncestor("responses") then
                     local text=string.gsub(button.Text,"<[^>]+>","")
                     if string.find(text,phrase,1,true) then
-                        firesignal(button.MouseButton1Click)
+                        local activated,activateErr=activateGuiButton(button)
+                        if not activated then return false,activateErr end
                         local before=questShared:GetState(player,id)
                         local sent=os.clock()
                         repeat task.wait(0.1) until not alive() or questShared:GetState(player,id)~=before or os.clock()-sent>5
@@ -6296,7 +6352,11 @@ local function collectQuestProp(id)
             local part=item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart",true)
             if prompt and part then
                 local moved=approachShop(item,part,prompt)
-                if moved then fireproximityprompt(prompt) task.wait(1) return true end
+                if moved then
+                    local promptOk,promptErr=activatePrompt(prompt)
+                    if promptOk then task.wait(1) return true end
+                    return false,promptErr
+                end
             end
         end
     end
@@ -6331,7 +6391,7 @@ local function startQuestFishing(id,objective)
         if not fish then return false,"objek ini tidak dapat dipancing: "..tostring(target) end
         local places=type(fish.From)=="table" and fish.From or {fish.From}
         local found
-        local fishing=getFishingZones()
+        local fishing=mobileSupport.getFishingZones()
         for _,place in ipairs(places) do
             if type(place)=="string" then
                 for _,zone in ipairs(fishing and fishing:GetChildren() or {}) do
@@ -6477,12 +6537,13 @@ local function buyTotem()
     if not model then return false,"lokasi pembelian belum termuat di server ini" end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
-    if not (handle and prompt and type(fireproximityprompt)=="function") then return false,"prompt pembelian tidak tersedia" end
+    if not (handle and prompt) then return false,"prompt pembelian tidak tersedia" end
     local moved,why=approachShop(model,handle,prompt)
     if not moved then return false,why end
     task.wait(0.35)
     local beforeCash=cash.Value
-    fireproximityprompt(prompt)
+    local promptOk,promptErr=activatePrompt(prompt)
+    if not promptOk then return false,promptErr end
     local confirmed,reason=confirmPurchase(chosenTotem,totemAmount)
     if not confirmed then return false,reason end
     local started=os.clock()
@@ -6881,14 +6942,14 @@ local moduleOk,moduleErr=pcall(function()
         table.insert(brightConnections,workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(watchCamera))
         watchCamera()
     end
-    visualsTab:CreateToggle({Name="Fullbright",Default=false,Flag="Fullbright",Callback=function(on)
+    mobileSupport.tabs.Visuals:CreateToggle({Name="Fullbright",Default=false,Flag="Fullbright",Callback=function(on)
         if on then startBright() else stopBright() end
     end})
-    visualsTab:CreateSlider({Name="Kecerahan Fullbright",Min=1,Max=6,Default=3,Step=0.5,Flag="FullbrightBrightness",Callback=function(n)
+    mobileSupport.tabs.Visuals:CreateSlider({Name="Kecerahan Fullbright",Min=1,Max=6,Default=3,Step=0.5,Flag="FullbrightBrightness",Callback=function(n)
         brightness=n
         if brightOn then applyLighting() end
     end})
-    visualsTab:CreateParagraph({Title="Pencahayaan",Content="Menerangi area gelap, mengurangi kabut dan efek gelap. Mengikuti kamera baru dan perubahan area. Pengaturan pencahayaan dikembalikan saat toggle mati atau menu ditutup."})
+    mobileSupport.tabs.Visuals:CreateParagraph({Title="Pencahayaan",Content="Menerangi area gelap, mengurangi kabut dan efek gelap. Mengikuti kamera baru dan perubahan area. Pengaturan pencahayaan dikembalikan saat toggle mati atau menu ditutup."})
 
     local creatureStatus=survivalTab:CreateLabel("Makhluk: perlindungan mati")
     local healthStat=survivalTab:CreateStat({Name="HP karakter",Value=100})
@@ -7041,7 +7102,10 @@ local moduleOk,moduleErr=pcall(function()
         local ok,controller=pcall(function() return require(RS.client.legacyControllers.RoamingFishController) end)
         local target=ok and controller.TickContact
         if type(target)~="function" then return false,"fungsi kontak ikan tidak ditemukan" end
-        if type(isfunctionhooked)=="function" and isfunctionhooked(target) then return false,"fungsi kontak sudah diubah script lain" end
+        if type(isfunctionhooked)=="function" then
+            local checkOk,alreadyHooked=pcall(isfunctionhooked,target)
+            if checkOk and alreadyHooked then return false,"fungsi kontak sudah diubah script lain" end
+        end
         local original
         local hooked,err=pcall(function()
             original=hookfunction(target,function(...)
@@ -7091,7 +7155,7 @@ local moduleOk,moduleErr=pcall(function()
         if not root then return false end
         return beginGuardBoat(root.Position,root.Position.Y+guardHeight)
     end
-    getgenv().SNHubVisualTab=visualsTab
+    getgenv().SNHubVisualTab=mobileSupport.tabs.Visuals
     getgenv().SNHubSurvivalTab=survivalTab
     task.spawn(function()
         local failures=0
@@ -7110,10 +7174,10 @@ local moduleOk,moduleErr=pcall(function()
         end
         cleanupEffects()
     end)
-    markInitStatus("Visuals", "Fitur Visuals dan perlindungan sudah dimuat.")
+    mobileSupport.markInitStatus("Visuals", "Fitur Visuals dan perlindungan sudah dimuat.")
 end)
 if not moduleOk then
-    markInitStatus("Visuals", "Pemuatan gagal: "..tostring(moduleErr))
+    mobileSupport.markInitStatus("Visuals", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Visuals: "..tostring(moduleErr))
 end
 end
@@ -7397,10 +7461,10 @@ end})
 getgenv().SNHubAutoSpear=autoSpearToggle
 getgenv().SNHubSpearTab=spearTab
 spearTab:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
-markInitStatus("Spear", "Fitur Spear sudah dimuat.")
+mobileSupport.markInitStatus("Spear", "Fitur Spear sudah dimuat.")
 end)
 if not moduleOk then
-    markInitStatus("Spear", "Pemuatan gagal: "..tostring(moduleErr))
+    mobileSupport.markInitStatus("Spear", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Spear: "..tostring(moduleErr))
 end
 end
@@ -7435,7 +7499,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
     safeCall("Fish Finder",function()
         local lowFish=string.lower(fishFound)
         local radarZone
-        local fishing=getFishingZones()
+        local fishing=mobileSupport.getFishingZones()
         for _,z in ipairs(fishing and fishing:GetChildren() or {}) do
             if z:IsA("BasePart") then
                 local r=z:FindFirstChild("radar1") or z:FindFirstChildWhichIsA("BillboardGui",true)
@@ -7469,7 +7533,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
             end
             return moveToBank(zone.Name)
         end
-        local marker=poiChild(place)
+        local marker=mobileSupport.poiChild(place)
         if marker then return teleportTo(marker.Position) end
         return false,"lokasi "..place.." belum ada di map aktif"
     end)
@@ -7515,7 +7579,7 @@ end})
                 if type(name)=="string" and type(data)=="table" and not discovered[name] then
                     local from=type(data.From)=="table" and data.From[1] or data.From
                     if type(from)=="string" and from~="" and (bestiaryLoc=="Auto (Semua Lokasi Hilang)" or from==bestiaryLoc) then
-                        local fishing=getFishingZones()
+                        local fishing=mobileSupport.getFishingZones()
                         local z=fishing and fishing:FindFirstChild(from)
                         if z then targetFish=name targetLoc=from break end
                     end
@@ -7528,7 +7592,7 @@ end})
                 if targetLoc~=lastTargetLoc then
                     lastTargetLoc=targetLoc
                     if autoFishingToggle and autoFishingToggle:Get() then autoFishingToggle:Set(false) end
-                    local fishing=getFishingZones()
+                    local fishing=mobileSupport.getFishingZones()
                     local z=fishing and fishing:FindFirstChild(targetLoc)
                     if z then
                         local moved=moveToBank(z.Name)
@@ -7656,7 +7720,7 @@ end)
 local newFishingZones=setmetatable({},{__mode="k"})
 local newZoneConnection,zoneRootConnection,workspaceZonesConnection
 local function bindFishingZones()
-    local folder=getFishingZones()
+    local folder=mobileSupport.getFishingZones()
     if folder and not newZoneConnection then
         newZoneConnection=folder.ChildAdded:Connect(function(zone)
             if alive() and zone:IsA("BasePart") then newFishingZones[zone]=true end
@@ -7723,7 +7787,7 @@ end
 local function activeEvents()
     local options={"Auto"}
     local seen={}
-    local fishing=getFishingZones()
+    local fishing=mobileSupport.getFishingZones()
     for _,zone in ipairs(fishing and fishing:GetChildren() or {}) do
         if zone:IsA("BasePart") and not seen[zone.Name] then
             seen[zone.Name]=true
@@ -7736,7 +7800,7 @@ end
 local eventDropdown=eventTab:CreateDropdown({Name="Semua Zona / Event Tersedia",Options=activeEvents(),Default="Auto",Flag="EventTarget",Callback=function(v) selectedEvent=v end})
 eventTab:CreateButton({Name="Refresh Event",Callback=function() eventDropdown:Refresh(activeEvents(),true) end})
 local function pickEvent()
-    local folder=getFishingZones()
+    local folder=mobileSupport.getFishingZones()
     if not folder then return nil end
     if followedZone and followedZone:IsDescendantOf(folder) and (selectedEvent=="Auto" or followedZone.Name==selectedEvent) then return followedZone end
     local best,score
@@ -7886,7 +7950,7 @@ local function teleportBoatToZone(zone)
     local seat=boat and boat.VehicleSeat
     local base=boat and boat.Base
     if not (boat and h and base and seat and h.SeatPart==seat and seat.Occupant==h) then return false,"kursi kapal terlepas" end
-    if type(isnetworkowner)~="function" or not isnetworkowner(base) then return false,"kendali fisik kapal belum diberikan server" end
+    if not hasNetworkOwnership(base) then return false,"kendali fisik kapal belum diberikan server atau executor tidak menyediakan pemeriksaan ownership" end
     if boatWaterOffset==nil then
         local params=RaycastParams.new()
         params.FilterType=Enum.RaycastFilterType.Include
@@ -7902,7 +7966,7 @@ local function teleportBoatToZone(zone)
     local target=CFrame.new(zone.Position.X,waterTop+boatWaterOffset,zone.Position.Z)*CFrame.Angles(0,yaw,0)
     local r=rod()
     local b=r and r:FindFirstChild("bobber")
-    local moveBobber=b and b:IsA("BasePart") and isnetworkowner(b)
+    local moveBobber=b and b:IsA("BasePart") and hasNetworkOwnership(b)
     local bobberTarget=moveBobber and target*previous:ToObjectSpace(b.CFrame)
     boatPhysics.currentSpeed=0
     boatPhysics.currentVerticalSpeed=0
@@ -7964,7 +8028,7 @@ local autoEventToggle=eventTab:CreateToggle({Name="Auto Event + TP Kapal + Fishi
             task.wait(0.25)
         else
         local zone=current
-        local fishing=getFishingZones()
+        local fishing=mobileSupport.getFishingZones()
         if not zone or not fishing or not zone:IsDescendantOf(fishing) or os.clock()-scanAt>1 then
             scanAt=os.clock()
             zone=pickEvent()
@@ -8049,10 +8113,9 @@ getgenv().SNHubGuardBoat={
         local h=c and c:FindFirstChildOfClass("Humanoid")
         local root=c and c:FindFirstChild("HumanoidRootPart")
         if not (boat and boat.Base and boat.VehicleSeat and root and h and h.SeatPart==boat.VehicleSeat) then return nil,"belum duduk di kapal milik sendiri" end
-        if type(isnetworkowner)~="function" then return nil,"executor tidak mendukung pemeriksaan kendali kapal" end
         local deadline=os.clock()+4
-        while keepGoing() and not isnetworkowner(boat.Base) and os.clock()<deadline do task.wait(0.1) end
-        if not keepGoing() or not isnetworkowner(boat.Base) then return nil,"kendali fisik kapal belum diberikan" end
+        while keepGoing() and not hasNetworkOwnership(boat.Base) and os.clock()<deadline do task.wait(0.1) end
+        if not keepGoing() or not hasNetworkOwnership(boat.Base) then return nil,"kendali fisik kapal belum diberikan" end
         stopBoat()
         local before=boat.Instance:GetPivot()
         local delta=Vector3.new(origin.X-root.Position.X,targetY-root.Position.Y,origin.Z-root.Position.Z)
@@ -8071,7 +8134,7 @@ getgenv().SNHubGuardBoat={
         local h=c and c:FindFirstChildOfClass("Humanoid")
         if not record.model.Parent or not boat or boat.Instance~=record.model or c~=record.character then return false,"kapal atau karakter berubah" end
         if not h or h.Health<=0 or h.SeatPart~=record.seat or record.seat.Occupant~=h then return false,"kursi kapal terlepas" end
-        if not isnetworkowner(record.base) then return false,"kendali kapal terlepas" end
+        if not hasNetworkOwnership(record.base) then return false,"kendali kapal terlepas" end
         boatPhysics.currentSpeed=0
         boatPhysics.currentVerticalSpeed=0
         record.seat.ThrottleFloat=0
@@ -8098,10 +8161,10 @@ getgenv().SNHubGuardBoat={
     end,
 }
 eventTab:CreateParagraph({Title="Event Kapal",Content="Pilih kapal yang terdeteksi di inventaris milik sendiri. Zona laut memakai TP kapal; zona bawah tanah mencari tepi darat. Semua zona fishing yang termuat tersedia untuk dipilih. Auto mendeteksi data HuntNames, event game, dan zona baru. Event cuaca tanpa zona tidak memiliki tujuan TP."})
-markInitStatus("Events", "Fitur Events sudah dimuat.")
+mobileSupport.markInitStatus("Events", "Fitur Events sudah dimuat.")
 end)
 if not moduleOk then
-    markInitStatus("Events", "Pemuatan gagal: "..tostring(moduleErr))
+    mobileSupport.markInitStatus("Events", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Events: "..tostring(moduleErr))
 end
 end
@@ -8114,8 +8177,8 @@ end
 -- =====================================================
 do
 local moduleOk,moduleErr=pcall(function()
-    local rodSkinSec=funTab:CreateSection("Rod Skin Changer Overhaul",1)
-    local otherSkinSec=funTab:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
+    local rodSkinSec=mobileSupport.tabs.Fun:CreateSection("Rod Skin Changer Overhaul",1)
+    local otherSkinSec=mobileSupport.tabs.Fun:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
 
     local dcRef,AssetsMod,RodSkinsMod,RodSkinsEquipMod,CharMod,MonetizationMod,LegacyDataMod,SettingsCtrl,EmitMod
     pcall(function() dcRef=require(RS.client.legacyControllers.DataController) end)
@@ -9285,10 +9348,10 @@ local moduleOk,moduleErr=pcall(function()
         pcall(setUnlockAllRodSkins,false)
         pcall(setUnlockAllCosmetics,false)
     end
-markInitStatus("Fun", "Fitur Fun dan skin changer sudah dimuat.")
+mobileSupport.markInitStatus("Fun", "Fitur Fun dan skin changer sudah dimuat.")
 end)
 if not moduleOk then
-    markInitStatus("Fun", "Pemuatan gagal: "..tostring(moduleErr))
+    mobileSupport.markInitStatus("Fun", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Fun: "..tostring(moduleErr))
 end
 end
