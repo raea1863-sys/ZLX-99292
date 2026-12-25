@@ -3,10 +3,14 @@ local SN = (function()
 	local UserInputService = game:GetService("UserInputService")
 	local RunService = game:GetService("RunService")
 	local HttpService = game:GetService("HttpService")
-	local CoreGui = game:GetService("CoreGui")
+	local CoreGui
+	pcall(function() CoreGui = game:GetService("CoreGui") end)
 	local Players = game:GetService("Players")
 	local lp = Players.LocalPlayer
-	local newInstance = Instance.new
+	local instanceOk, newInstance = pcall(function() return Instance.new end)
+	if not instanceOk or type(newInstance) ~= "function" then
+		error("FischUtilityHub tidak dapat membuat UI: executor membatasi Instance.new (" .. tostring(newInstance) .. ")", 0)
+	end
 
 	local Lib = {}
 	Lib.Flags = {}
@@ -3250,7 +3254,12 @@ end)()
 -- Fisch gameplay hub; custom UI from the user-provided file.
 if game.PlaceId ~= 16732694052 then return end
 warn("[SN] DeltaCompat build loaded: PlayerGui root + cached Instance constructor")
-local mobileSupport={tabs={},initStatus={},instanceNew=Instance.new}
+local function deltaInstanceNew(className)
+    local ok,result=pcall(function() return Instance.new(className) end)
+    if not ok then error("Delta tidak dapat membuat Instance '"..tostring(className).."': "..tostring(result),2) end
+    return result
+end
+local mobileSupport={tabs={},initStatus={},instanceNew=deltaInstanceNew}
 function mobileSupport.requireIsolated(moduleScript)
     local finished,ok,result=false,false,nil
     task.spawn(function()
@@ -3418,6 +3427,7 @@ local abortedCycles = 0
 local previousRodState = 3
 local cycleReachedReel = false
 local cycleCatchBefore = 0
+local cycleFishInventoryBefore = {}
 local pendingResultAt = 0
 local pendingResultReeled = false
 local activityLock = false
@@ -3434,6 +3444,8 @@ local shakeInterval = 0.25
 local instantCastEnabled = true
 local failFishingChance = 0
 local perfectCastChance = 100
+local autoCatchNotify = true
+local fishingDataController
 local fishingRandom = Random.new()
 local cycleShouldFail = false
 local cycleFailedByChoice = false
@@ -3500,6 +3512,67 @@ local function caughtCount()
     folder=folder and folder:FindFirstChild("Stats")
     local caught=folder and folder:FindFirstChild("tracker_fishcaught")
     return caught and caught.Value or 0
+end
+local function fishingInventorySnapshot()
+    if not fishingDataController then
+        local ok,controller=pcall(function()
+            return mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
+        end)
+        if ok then fishingDataController=controller end
+    end
+    local data=fishingDataController and fishingDataController.InventoryReplicator and fishingDataController.InventoryReplicator.Data
+    local inventory=data and data.Inventory
+    if type(inventory)~="table" then return nil end
+    local snapshot={}
+    for key,entry in pairs(inventory or {}) do
+        if type(entry)=="table" and type(entry.name)=="string" and library and library.fish and library.fish[entry.name] then
+            local sub=type(entry.sub)=="table" and entry.sub or {}
+            snapshot[tostring(key)]={
+                name=entry.name,
+                count=math.max(0,tonumber(sub.Stack) or 1),
+                mutation=tostring(sub.Mutation or "Normal"),
+                shiny=sub.Shiny==true,
+                sparkling=sub.Sparkling==true,
+                weight=tonumber(sub.Weight),
+            }
+        end
+    end
+    return snapshot
+end
+local function notifyAutoFishCatch(before)
+    if not autoCatchNotify then return end
+    local baseline=type(before)=="table" and before or nil
+    task.spawn(function()
+        local found
+        local deadline=os.clock()+2
+        repeat
+            if not alive() or not autoCatchNotify then return end
+            local current=fishingInventorySnapshot()
+            if baseline and type(current)=="table" then
+                for key,item in pairs(current) do
+                    local previous=baseline[key]
+                    if not previous or previous.name~=item.name or item.count>(tonumber(previous.count) or 0) then
+                        found=item
+                        break
+                    end
+                end
+            end
+            if found then break end
+            task.wait(0.15)
+        until os.clock()>=deadline
+        if not alive() or not autoCatchNotify then return end
+        if not found then
+            SN:Notify({Title="Auto Fishing · ikan tertangkap",Content="Server mengonfirmasi tangkapan; detail berat/mutasi belum masuk ke inventaris.",Duration=5})
+            return
+        end
+        local variants={}
+        if found.mutation~="Normal" then table.insert(variants,found.mutation) end
+        if found.shiny then table.insert(variants,"Shiny") end
+        if found.sparkling then table.insert(variants,"Sparkling") end
+        local mutation=#variants>0 and table.concat(variants," + ") or "Normal"
+        local weight=found.weight and string.format("%.2f kg",found.weight) or "berat belum tersedia"
+        SN:Notify({Title="Auto Fishing · "..found.name,Content=weight.." · "..mutation,Duration=6})
+    end)
 end
 local function rod()
     local c = player.Character
@@ -3595,13 +3668,18 @@ local function moveToBank(zoneName)
     params.FilterType=Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances={c,zone}
     params.IgnoreWater=true
+    params.RespectCanCollide=true
     local radius=math.clamp(math.max(zone.Size.X,zone.Size.Z)/2+13,28,90)
     local best,bestDistance
     for i=0,11 do
         local angle=i*math.pi/6
         local sample=zone.Position+Vector3.new(math.cos(angle)*radius,0,math.sin(angle)*radius)
         local hit=workspace:Raycast(sample+Vector3.new(0,120,0),Vector3.new(0,-300,0),params)
-        if hit and hit.Position.Y >= zone.Position.Y+2 then
+        local materialName=hit and string.lower(tostring(hit.Material)) or ""
+        local floorName=hit and string.lower(hit.Instance.Name) or ""
+        local unsafeSurface=materialName:find("lava",1,true) or materialName:find("crackedlava",1,true)
+            or floorName:find("lava",1,true) or floorName:find("magma",1,true)
+        if hit and not unsafeSurface and hit.Normal.Y>=0.65 and hit.Position.Y >= zone.Position.Y+2 then
             local distance=(hit.Position-root.Position).Magnitude
             if not best or distance<bestDistance then best=hit.Position bestDistance=distance end
         end
@@ -3978,7 +4056,7 @@ local castOptionsCard=fishTab:CreateSection("Cast Options",1)
 local reelCard=fishTab:CreateSection("Reel Control",2)
 local reelModesCard=fishTab:CreateSection("Reel Modes",2)
 local catchCard=fishTab:CreateSection("Catch Control",2)
-local zoneCard=fishTab:CreateSection("Fishing Zone",1)
+local zoneCard=fishTab:CreateSection("Zone Farm",1)
 local diagnosticsCard=fishTab:CreateSection("Diagnostics",2)
 updateFishingSession("Idle",0)
 
@@ -4022,6 +4100,7 @@ getgenv().SNHubSetFishingChances=function(failChance,perfectChance)
     SN.Flags.PerfectCastChance:Set(math.clamp(tonumber(perfectChance) or 100,0,100))
 end
 catchCard:CreateParagraph({Title="Peluang Fishing",Content="Fail Fishing sengaja menggagalkan reel pada persentase percobaan yang dipilih. Perfect Cast mengatur peluang cast sempurna yang diminta. Quest rod memakai 0% gagal dan 100% perfect; hasil akhir mengikuti server."})
+catchCard:CreateToggle({Name="Notifikasi Hasil Auto Fishing",Default=true,Flag="AutoFishingCatchNotify",Callback=function(on) autoCatchNotify=on end})
 local function zoneOptions()
     local found={["Current Spot"]=true}
     local items={"Current Spot"}
@@ -4038,7 +4117,8 @@ local function zoneOptions()
     table.sort(items)
     return items
 end
-local zoneDropdown=zoneCard:CreateDropdown({Name="Fishing Zone",Options=zoneOptions(),Default="Current Spot",Flag="FishingZone",Callback=function(value)
+zoneCard:CreateParagraph({Title="Zone Farm",Content="Pilih spot atau pool yang sedang termuat, lalu aktifkan Auto Fishing. Script mencari tepi darat yang bisa dipijak; permukaan lava/magma ditolak. North Pole, Roslit lava, dan Hunt pool muncul setelah Refresh Zona bila tersedia di server."})
+local zoneDropdown=zoneCard:CreateDropdown({Name="Tempat / Pool",Options=zoneOptions(),Default="Current Spot",Flag="FishingZone",Callback=function(value)
     selectedZone=value
 end})
 zoneCard:CreateButton({Name="Refresh Zona",Callback=function()
@@ -4105,6 +4185,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             local gained=pendingResultAt>0 and caughtCount()-cycleCatchBefore or 0
             if pendingResultAt>0 and (gained>0 or os.clock()>=pendingResultAt) then
                 if gained>0 then
+                    notifyAutoFishCatch(cycleFishInventoryBefore)
                     abortedCycles=0
                     catchStat:Set(caughtCount())
                     local now=os.clock()
@@ -4131,7 +4212,9 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             end
             if abortedCycles>=2 then return end
             if v.state.Value == 3 then
-                local _,detail=tryCast()
+                local inventoryBefore=fishingInventorySnapshot()
+                local castAccepted,detail=tryCast()
+                if castAccepted then cycleFishInventoryBefore=inventoryBefore end
                 if detail and rejectedCasts>0 then setStatus(detail) end
             end
             local instantShakeFlag=SN.Flags.InstantShake
@@ -4258,7 +4341,23 @@ local function unfavouriteFishesOnce()
     setStatus("Auto Unfavourite: "..tostring(count).." ikan dilepas favoritnya")
     return true
 end
+local function favouriteFishesOnce()
+    if not favRE then return false,"remote Favourite tidak ditemukan" end
+    local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
+    local inv=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}
+    local count=0
+    for key,entry in pairs(inv) do
+        if type(entry)=="table" and entry.sub and entry.sub.Favourited~=true and library and library.fish and library.fish[entry.name] then
+            local ok=pcall(function() favRE:FireServer(key,true) end)
+            if ok then count=count+1 end
+            task.wait(0.08)
+        end
+    end
+    setStatus("Favourite All: "..tostring(count).." ikan ditandai")
+    return true
+end
 sellTab:CreateToggle({Name="Lindungi Ikan Shiny/Mutation saat Unfavourite",Default=true,Flag="KeepSpecialFav",Callback=function(on) keepSpecialFav=on end})
+sellTab:CreateButton({Name="Favourite Semua Ikan Sekarang",Callback=function() safeCall("Favourite All",favouriteFishesOnce) end})
 sellTab:CreateButton({Name="Unfavourite Semua Ikan Sekarang",Callback=function() safeCall("Unfavourite",unfavouriteFishesOnce) end})
 sellTab:CreateToggle({Name="Auto Unfavourite Fishes",Default=false,Flag="AutoUnfavourite",Callback=function(on,active)
     if not on then return end
@@ -4348,6 +4447,54 @@ local function approachShop(model,handle,prompt)
     root.AssemblyLinearVelocity=Vector3.zero
     root.AssemblyAngularVelocity=Vector3.zero
     return true
+end
+local function purchaseInteractable(name)
+    local world=workspace:FindFirstChild("world")
+    local interactables=world and world:FindFirstChild("interactables")
+    return interactables and interactables:FindFirstChild(tostring(name)) or nil
+end
+local function purchasePoiPosition(data)
+    local from=type(data)=="table" and (data.From or data.Location)
+    local marker=from and mobileSupport.poiChild(from)
+    if not marker then return nil,from end
+    local ok,position=pcall(function()
+        if marker:IsA("BasePart") then return marker.Position end
+        if marker:IsA("Model") then return marker:GetPivot().Position end
+    end)
+    return ok and position or nil,from
+end
+local function ensurePurchaseItemLoaded(name,data)
+    local model=purchaseInteractable(name)
+    if model then return model end
+    local position,from=purchasePoiPosition(data)
+    if not position then return nil,"penanda toko/NPC belum termuat"..(from and (": "..tostring(from)) or "") end
+    local moved,why=teleportTo(position,position.Y-60)
+    if not moved then return nil,why end
+    pcall(function() player:RequestStreamAroundAsync(position,5) end)
+    local deadline=os.clock()+3
+    repeat
+        model=purchaseInteractable(name)
+        if model then return model end
+        task.wait(0.1)
+    until not alive() or os.clock()>=deadline
+    return nil,"NPC sudah didekati, tetapi model toko belum termuat"
+end
+local function teleportToPurchaseNpc(name,data)
+    if purchaseBusy or manualTravelBusy or activityLock then return false,"tunggu aktivitas/transaksi selesai" end
+    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoEnchant"}) do
+        local handle=SN.Flags[flagName]
+        if handle and handle:Get() then handle:Set(false) end
+    end
+    task.wait(0.15)
+    local model=purchaseInteractable(name)
+    local handle=model and (model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true))
+    local prompt=model and (model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true))
+    if model and handle and prompt then return approachShop(model,handle,prompt) end
+    local position,from=purchasePoiPosition(data)
+    if position then return teleportTo(position,position.Y-60) end
+    local travel=getgenv().SNHubTeleportPlace
+    if from and type(travel)=="function" then return travel(from) end
+    return false,"lokasi NPC/toko tidak ada di katalog item"
 end
 local function confirmPurchase(name,amount)
     local started=os.clock()
@@ -4767,6 +4914,9 @@ rodTab:CreateDropdown({Name="Pilih Rod ("..tostring(#rodNames)..")",Options=rodN
     rodDetails()
 end})
 rodTab:CreateButton({Name="Lihat Syarat Rod",Callback=rodDetails})
+rodTab:CreateButton({Name="TP ke NPC / Toko Rod",Callback=function()
+    safeCall("TP Rod",function() return teleportToPurchaseNpc(chosenRod,rodCatalog[chosenRod]) end)
+end})
 local function getRod()
     local data=rodCatalog[chosenRod]
     if not data then return false,"rod tidak ada di katalog" end
@@ -4793,12 +4943,11 @@ local function getRod()
         SN:Notify({Title="Uang kurang",Content=chosenRod.." memerlukan "..tostring(price).." "..tostring(currency or "C$").."; tersedia "..tostring(balance),Duration=7})
         return false,"uang tidak cukup"
     end
-    local interactables=workspace.world:FindFirstChild("interactables")
-    local model=interactables and interactables:FindFirstChild(chosenRod)
+    local model=purchaseInteractable(chosenRod)
     if not model then
-        local marker=mobileSupport.poiChild(data.From)
-        if marker then teleportTo(marker.Position) task.wait(1) end
-        model=interactables and interactables:FindFirstChild(chosenRod)
+        local loadReason
+        model,loadReason=ensurePurchaseItemLoaded(chosenRod,data)
+        if not model then return false,loadReason end
     end
     if not model then
         SN:Notify({Title="Rod belum tersedia",Content="Lokasi: "..tostring(data.From or "?")..". "..tostring(data.Hint or data.Requirements or "Cari quest rod."),Duration=7})
@@ -6328,7 +6477,7 @@ local function questNpc(data,raw)
     end
     local marker=location and mobileSupport.poiChild(location)
     if marker then
-        local ok=teleportTo(marker.Position)
+        local ok=teleportTo(marker.Position,marker.Position.Y-60)
         if ok then
             task.wait(0.5)
             for _,tag in ipairs(targets) do
@@ -6546,7 +6695,7 @@ local totemInfo=totemTab:CreateParagraph({Title="Totem terpilih",Content="Pilih 
 local function totemDetails()
     local data=itemCatalog[chosenTotem]
     local price=data and tonumber(data.Price)
-    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
+    local model=purchaseInteractable(chosenTotem)
     totemInfo:SetContent("Harga: "..(price and tostring(price).." C$" or "quest/event/toko khusus").." | Lokasi: "..(model and "termuat" or "belum termuat").."\n"..tostring(data and (data.EquippedHint or data.Hint) or ""))
 end
 totemTab:CreateDropdown({Name="Pilih Totem ("..tostring(#totemNames)..")",Options=totemNames,Default=chosenTotem,Flag="TotemTarget",Callback=function(v)
@@ -6554,6 +6703,9 @@ totemTab:CreateDropdown({Name="Pilih Totem ("..tostring(#totemNames)..")",Option
     totemDetails()
 end})
 totemTab:CreateButton({Name="Refresh Totem",Callback=totemDetails})
+totemTab:CreateButton({Name="TP ke NPC / Toko Totem",Callback=function()
+    safeCall("TP Totem",function() return teleportToPurchaseNpc(chosenTotem,itemCatalog[chosenTotem]) end)
+end})
 totemTab:CreateSlider({Name="Jumlah Beli",Min=1,Max=100,Default=1,Step=1,Flag="TotemAmount",Callback=function(n) totemAmount=n end})
 local function buyTotem()
     local data=itemCatalog[chosenTotem]
@@ -6566,7 +6718,12 @@ local function buyTotem()
         SN:Notify({Title="Uang kurang",Content=chosenTotem.." perlu "..tostring(price*totemAmount).." C$; tersedia "..tostring(cash.Value),Duration=7})
         return false,"uang tidak cukup"
     end
-    local model=workspace.world.interactables:FindFirstChild(chosenTotem)
+    local model=purchaseInteractable(chosenTotem)
+    if not model then
+        local loadReason
+        model,loadReason=ensurePurchaseItemLoaded(chosenTotem,data)
+        if not model then return false,loadReason end
+    end
     if not model then return false,"lokasi pembelian belum termuat di server ini" end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
@@ -7218,11 +7375,22 @@ end
 do
 local moduleOk,moduleErr=pcall(function()
 local stabController,spearHandler,spearCatalog
-pcall(function()
-    stabController=mobileSupport.requireIsolated(RS.client.legacyControllers.StabController)
-    spearHandler=mobileSupport.requireIsolated(RS.client.legacyControllers.QuickAccessController.TargetHandlers.spear)
-    spearCatalog=mobileSupport.requireIsolated(RS.shared.modules.library.spears)
-end)
+local spearLoadIssues={}
+local function loadSpearModule(label,getModule)
+    local ok,result=pcall(function()
+        local moduleScript=getModule()
+        return mobileSupport.requireIsolated(moduleScript)
+    end)
+    if not ok then
+        table.insert(spearLoadIssues,label)
+        warn("[SN] Spear "..label.." tidak tersedia: "..tostring(result))
+        return nil
+    end
+    return result
+end
+stabController=loadSpearModule("StabController",function() return RS.client.legacyControllers.StabController end)
+spearHandler=loadSpearModule("Spear handler",function() return RS.client.legacyControllers.QuickAccessController.TargetHandlers.spear end)
+spearCatalog=loadSpearModule("katalog",function() return RS.shared.modules.library.spears end) or {}
 local spearRF=net:FindFirstChild("RF/SpearFishing/Minigame")
 -- A dedicated first card keeps the repeated-spear toggle at the top of the tab.
 local spearAutoCard=spearTab:CreateSection("Auto Spear",1)
@@ -7230,6 +7398,7 @@ local spearStatus=spearTab:CreateLabel("Spear: siap")
 local spearAttempts=spearTab:CreateStat({Name="Percobaan spear",Value=0})
 local spearCompleted=spearTab:CreateStat({Name="Minigame spear selesai",Value=0})
 local spearCycle=spearTab:CreateStat({Name="Siklus spear terakhir",Value=0,Decimals=2,Suffix=" dtk"})
+local spearShopCard=spearTab:CreateSection("Spear Shop",2)
 local selectedSpear="Steady Spear"
 local spearAutoTP=true
 local spearSearchRadius=150
@@ -7251,6 +7420,180 @@ local function ownedSpears()
     if #names>0 and not table.find(names,selectedSpear) then selectedSpear=names[1] end
     return names
 end
+local spearShopNames={}
+for name,data in pairs(spearCatalog or {}) do
+    if type(name)=="string" and type(data)=="table" then table.insert(spearShopNames,name) end
+end
+table.sort(spearShopNames)
+if #spearShopNames==0 then spearShopNames={"(Katalog spear belum siap)"} end
+local chosenShopSpear=table.find(spearShopNames,"Artisan Spear") and "Artisan Spear" or spearShopNames[1]
+local spearShopInfo=spearShopCard:CreateParagraph({Title="Spear terpilih",Content="Memuat katalog spear..."})
+local function spearIsOwned(name)
+    for _,ownedName in ipairs(ownedSpears()) do
+        if ownedName==name then return true end
+    end
+    return false
+end
+local function spearShopDetails(name)
+    name=name or chosenShopSpear
+    local data=spearCatalog and spearCatalog[name]
+    if not data then
+        spearShopInfo:SetContent("Katalog spear belum berhasil dimuat pada executor ini.")
+        return
+    end
+    local price=tonumber(data.Price)
+    local priceText=price and price>=0 and price<math.huge and tostring(price).." "..tostring(data.LocalCurrency or "C$") or "quest/craft/event"
+    local sellerHint=data.Hint or (data.Recipe and "Perlu dibuat dari recipe.") or "Lokasi penjual tidak tercantum di katalog."
+    spearShopInfo:SetContent("Harga: "..priceText.." | Milik: "..(spearIsOwned(name) and "ya" or "belum").."\n"..tostring(sellerHint))
+end
+local spearShopDropdown=spearShopCard:CreateDropdown({Name="Pilih Spear untuk Dibeli / TP",Options=spearShopNames,Default=chosenShopSpear,Flag="SpearShopTarget",Callback=function(v)
+    chosenShopSpear=v
+    spearShopDetails()
+end})
+local function findKaitoSeller()
+    local world=workspace:FindFirstChild("world")
+    local npcs=world and world:FindFirstChild("npcs")
+    for _,item in ipairs(npcs and npcs:GetDescendants() or {}) do
+        if item:IsA("Model") and string.find(string.lower(item.Name),"kaito",1,true) then return item end
+    end
+end
+local function teleportNearSpearSeller(model)
+    if purchaseBusy or manualTravelBusy or activityLock then return false,"tunggu aktivitas/transaksi selesai" end
+    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoEnchant"}) do
+        local handle=SN.Flags[flagName]
+        if handle and handle:Get() then handle:Set(false) end
+    end
+    task.wait(0.15)
+    local part=model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true))
+    if not part then return false,"model penjual belum memiliki titik teleport" end
+    local target=part.Position+part.CFrame.RightVector*6
+    return teleportTo(target,part.Position.Y-60)
+end
+local function teleportToSpearSeller(name)
+    name=name or chosenShopSpear
+    local data=spearCatalog and spearCatalog[name]
+    if not data then return false,"katalog spear belum siap" end
+    if name=="Artisan Spear" then
+        local seller=findKaitoSeller()
+        if seller then return teleportNearSpearSeller(seller) end
+        local travel=getgenv().SNHubTeleportPlace
+        if type(travel)~="function" then return false,"teleport Skycrest belum siap" end
+        local moved,reason=travel("Skycrest")
+        if not moved then return false,reason end
+        local deadline=os.clock()+4
+        repeat
+            task.wait(0.1)
+            seller=findKaitoSeller()
+        until seller or not alive() or os.clock()>=deadline
+        if seller then return teleportNearSpearSeller(seller) end
+        return true,"berhasil ke Skycrest; Kaito belum termuat, tekan TP lagi setelah area selesai dimuat"
+    end
+    local model=purchaseInteractable(name)
+    if model then
+        local moved,reason=teleportToPurchaseNpc(name,data)
+        if moved then return true end
+        return false,reason
+    end
+    local from=data.From or data.Location
+    if from then
+        local travel=getgenv().SNHubTeleportPlace
+        if type(travel)=="function" then return travel(from) end
+    end
+    return false,"penjual spear ini tidak tercatat/termuat; TP otomatis belum bisa dipastikan"
+end
+spearShopCard:CreateButton({Name="TP ke Penjual Spear",Callback=function()
+    local target=chosenShopSpear
+    safeCall("TP Penjual Spear",function() return teleportToSpearSeller(target) end)
+end})
+local function spearCurrencyValue(data)
+    local currency=data and data.LocalCurrency
+    if not currency then
+        local stats=player:FindFirstChild("leaderstats")
+        return stats and stats:FindFirstChild("C$")
+    end
+    local stats=workspace:FindFirstChild("PlayerStats")
+    local folder=stats and stats:FindFirstChild(player.Name)
+    folder=folder and folder:FindFirstChild("T")
+    folder=folder and folder:FindFirstChild(player.Name)
+    folder=folder and folder:FindFirstChild("LocalCurrencies")
+    return folder and folder:FindFirstChild(currency)
+end
+local function buyKaitoSpear(name,data)
+    local getState=net:FindFirstChild("RF/KaitosShop/GetState")
+    local purchase=net:FindFirstChild("RF/KaitosShop/Purchase")
+    if not (getState and purchase) then return false,"remote toko Kaito tidak tersedia" end
+    local ok,state=pcall(function() return getState:InvokeServer() end)
+    if not ok or type(state)~="table" or type(state.Items)~="table" then return false,"stok Kaito tidak dapat dibaca" end
+    local offer=state.Items[name]
+    if type(offer)~="table" or (tonumber(offer.remaining) or 0)<=0 then
+        return false,"Artisan Spear tidak ada di stok Kaito saat ini"
+    end
+    local price=tonumber(offer.price) or tonumber(data.Price) or 0
+    local balance=spearCurrencyValue(data)
+    if not balance then return false,"saldo C$ belum tersedia" end
+    if balance.Value<price then return false,"C$ kurang; perlu "..tostring(price)..", tersedia "..tostring(balance.Value) end
+    local before=balance.Value
+    local bought,result=pcall(function() return purchase:InvokeServer(name,1) end)
+    if not bought then return false,tostring(result) end
+    if result==false then return false,"server menolak pembelian Artisan Spear" end
+    local deadline=os.clock()+5
+    repeat
+        task.wait(0.1)
+    until spearIsOwned(name) or not alive() or os.clock()>=deadline
+    spearShopDetails(name)
+    if spearIsOwned(name) then return true end
+    if balance.Value<before then return false,"saldo berubah tetapi server belum mengonfirmasi spear di inventaris" end
+    return false,"server belum mengonfirmasi pembelian; periksa stok dan inventaris Kaito"
+end
+local function buySelectedSpear(name)
+    name=name or chosenShopSpear
+    local data=spearCatalog and spearCatalog[name]
+    if not data then return false,"katalog spear belum siap" end
+    if spearIsOwned(name) then return false,"spear sudah dimiliki" end
+    local price=tonumber(data.Price)
+    if data.Unpurchasable or not price or price<0 or price==math.huge then
+        return false,tostring(data.Hint or (data.Recipe and "spear perlu dibuat dari recipe" or "spear ini tidak dapat dibeli langsung"))
+    end
+    local balance=spearCurrencyValue(data)
+    if not balance then return false,"saldo "..tostring(data.LocalCurrency or "C$").." belum tersedia" end
+    if name=="Artisan Spear" then return buyKaitoSpear(name,data) end
+    if balance.Value<price then return false,"saldo kurang; perlu "..tostring(price)..", tersedia "..tostring(balance.Value) end
+    local model=purchaseInteractable(name)
+    if not model then return false,"penjual/prompt spear belum termuat; tidak ada pembelian yang dikirim" end
+    local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
+    local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
+    if not (handle and prompt) then return false,"prompt pembelian spear tidak tersedia" end
+    local moved,why=approachShop(model,handle,prompt)
+    if not moved then return false,why end
+    task.wait(0.35)
+    local promptOk,promptErr=activatePrompt(prompt)
+    if not promptOk then return false,promptErr end
+    local confirmed,confirmReason=confirmPurchase(name,1)
+    if not confirmed then return false,confirmReason end
+    local deadline=os.clock()+5
+    repeat task.wait(0.1) until spearIsOwned(name) or not alive() or os.clock()>=deadline
+    spearShopDetails(name)
+    if spearIsOwned(name) then return true end
+    return false,"server belum mengonfirmasi spear di inventaris"
+end
+spearShopCard:CreateButton({Name="Beli Spear Terpilih",Callback=function()
+    safeCall("Beli Spear",function()
+        local target=chosenShopSpear
+        local data=spearCatalog and spearCatalog[target]
+        if not data then return false,"katalog spear belum siap" end
+        if spearIsOwned(target) then return false,"spear sudah dimiliki" end
+        local price=tonumber(data.Price)
+        if data.Unpurchasable or not price or price<0 or price==math.huge then
+            return false,tostring(data.Hint or (data.Recipe and "spear perlu dibuat dari recipe" or "spear ini tidak dapat dibeli langsung"))
+        end
+        local balance=spearCurrencyValue(data)
+        if balance and balance.Value<price then return false,"saldo kurang; perlu "..tostring(price)..", tersedia "..tostring(balance.Value) end
+        local moved,moveReason=teleportToSpearSeller(target)
+        if not moved then return false,moveReason end
+        return withPurchase(function() return buySelectedSpear(target) end)
+    end)
+end})
+spearShopDetails()
 local spearDropdown=spearTab:CreateDropdown({Name="Spear Milik Sendiri",Options=ownedSpears(),Default=selectedSpear,Flag="SpearTarget",Callback=function(v) selectedSpear=v end})
 spearTab:CreateButton({Name="Refresh Spear",Callback=function() spearDropdown:Refresh(ownedSpears(),true) end})
 spearTab:CreateToggle({Name="Instant Finish Spear",Default=true,Flag="InstantSpear",Callback=function(on) spearInstant=on end})
@@ -7496,7 +7839,11 @@ end})
 getgenv().SNHubAutoSpear=autoSpearToggle
 getgenv().SNHubSpearTab=spearTab
 spearTab:CreateParagraph({Title="Spear Berulang",Content="Mendekat ke ikan dalam jangkauan. Begitu ikan terikat ke minigame, langsung naik ke papan transparan di atas air dan selesaikan spear dari sana. Target berikutnya dimulai tanpa jeda tambahan yang dipilih. Stat minigame dan inventaris server dihitung terpisah."})
-mobileSupport.markInitStatus("Spear", "Fitur Spear sudah dimuat.")
+if #spearLoadIssues>0 then
+    mobileSupport.markInitStatus("Spear", "UI Spear dimuat; modul tidak tersedia: "..table.concat(spearLoadIssues,", "))
+else
+    mobileSupport.markInitStatus("Spear", "Fitur Spear dan Spear Shop sudah dimuat.")
+end
 end)
 if not moduleOk then
     mobileSupport.markInitStatus("Spear", "Pemuatan gagal: "..tostring(moduleErr))
@@ -7569,7 +7916,7 @@ fishInfoTab:CreateButton({Name="TP ke Lokasi Ikan (Kapal + Radar)",Callback=func
             return moveToBank(zone.Name)
         end
         local marker=mobileSupport.poiChild(place)
-        if marker then return teleportTo(marker.Position) end
+        if marker then return teleportTo(marker.Position,marker.Position.Y-60) end
         return false,"lokasi "..place.." belum ada di map aktif"
     end)
 end})
