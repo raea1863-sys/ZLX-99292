@@ -875,6 +875,7 @@ local SN = (function()
 		local sideScroll = mk("ScrollingFrame", {
 			Name = "Sidebar",
 			Size = UDim2.new(0, 186, 1, 0),
+			Active = true,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			ScrollBarThickness = 2,
@@ -888,10 +889,11 @@ local SN = (function()
 		local sideLay = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sideScroll)
 		local clampSideScroll = attachSmoothScroll(sideScroll, 62, function() return isWinOpen end)
 		local function syncSideCanvas()
-			sideScroll.CanvasSize = UDim2.new(0, 0, 0, sideLay.AbsoluteContentSize.Y + 30)
+			sideScroll.CanvasSize = UDim2.new(0, 0, 0, sideLay.AbsoluteContentSize.Y + 56)
 			task.defer(clampSideScroll)
 		end
 		sideLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncSideCanvas)
+		sideScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncSideCanvas)
 		task.defer(syncSideCanvas)
 
 		local sideDiv = mk("Frame", {
@@ -1980,6 +1982,7 @@ local SN = (function()
 			local page = mk("ScrollingFrame", {
 				Name = "Page_" .. name,
 				Size = UDim2.fromScale(1, 1),
+				Active = true,
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				ScrollBarThickness = 3,
@@ -2027,14 +2030,22 @@ local SN = (function()
 					rightCol.Position = UDim2.new(0.5, 5, 0, 0)
 					totalH = math.max(leftLay.AbsoluteContentSize.Y, rightLay.AbsoluteContentSize.Y)
 				end
+				-- AutomaticSize can settle one frame after nested controls/cards change,
+				-- especially on touch clients. Include the actual column extents too.
+				local leftBottom = leftCol.Position.Y.Offset + leftCol.AbsoluteSize.Y
+				local rightBottom = rightCol.Position.Y.Offset + rightCol.AbsoluteSize.Y
+				totalH = math.max(totalH, leftBottom, rightBottom)
 				colsHolder.Size = UDim2.new(1, 0, 0, totalH + 8)
-				-- Include the column holder and both UIPadding edges, with a small
-				-- touch-safe tail so the last control can scroll fully into view.
-				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 42)
+				-- Include the holder, page padding, and a larger touch-safe tail so the
+				-- last card can clear the bottom edge on phones and tablets.
+				page.CanvasSize = UDim2.new(0, 0, 0, totalH + 64)
 				task.defer(clampPageScroll)
 			end
 			leftLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
+			leftCol:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
+			rightCol:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
+			page:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
 
 			local function applyColMode(portrait)
 				if portrait then
@@ -2045,6 +2056,8 @@ local SN = (function()
 					rightCol.Size = UDim2.new(0.5, -5, 0, 0)
 				end
 				task.defer(syncPageCanvas)
+				task.delay(0.08, syncPageCanvas)
+				task.delay(0.24, syncPageCanvas)
 			end
 
 			local tabObj = {
@@ -3952,6 +3965,8 @@ local function safeCall(label, fn)
     return result
 end
 
+-- Keep the primary automation control in the first card for quick access on mobile.
+local automationCard=fishTab:CreateSection("Auto Fishing",1)
 local fishingSessionCard=fishTab:CreateSection("Fishing Session",1)
 fishingSessionStageLabel=fishingSessionCard:CreateLabel("Session: Idle")
 fishingSessionStepsLabel=fishingSessionCard:CreateLabel("○ Cast   ○ Lure   ○ Shake   ○ Reel   ○ Catch")
@@ -3964,7 +3979,6 @@ local reelCard=fishTab:CreateSection("Reel Control",2)
 local reelModesCard=fishTab:CreateSection("Reel Modes",2)
 local catchCard=fishTab:CreateSection("Catch Control",2)
 local zoneCard=fishTab:CreateSection("Fishing Zone",1)
-local automationCard=fishTab:CreateSection("Automation",2)
 local diagnosticsCard=fishTab:CreateSection("Diagnostics",2)
 updateFishingSession("Idle",0)
 
@@ -4033,7 +4047,6 @@ end})
 zoneCard:CreateButton({Name="TP ke Tepi Zona",Callback=function()
     if selectedZone~="Current Spot" then safeCall("Fishing Zone",function() return moveToBank(selectedZone) end) end
 end})
-getgenv().SNHubAutoFishStatus=automationCard:CreateLabel("Auto Fishing: OFF")
 local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default=false,Flag="AutoFishing",Callback=function(on,active)
     if not on then
         getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — dihentikan dari kontrol")
@@ -4154,6 +4167,7 @@ castOptionsCard:CreateToggle({Name="Instant Shake",Default=false,Flag="InstantSh
         task.wait(0.05)
     end
 end})
+getgenv().SNHubAutoFishStatus=automationCard:CreateLabel("Auto Fishing: OFF")
 reelModesCard:CreateToggle({Name="Reel Booster",Default=true,Flag="ReelBooster",Callback=function(on)
     RB.enabled=on
     if not on then
@@ -7210,6 +7224,8 @@ pcall(function()
     spearCatalog=mobileSupport.requireIsolated(RS.shared.modules.library.spears)
 end)
 local spearRF=net:FindFirstChild("RF/SpearFishing/Minigame")
+-- A dedicated first card keeps the repeated-spear toggle at the top of the tab.
+local spearAutoCard=spearTab:CreateSection("Auto Spear",1)
 local spearStatus=spearTab:CreateLabel("Spear: siap")
 local spearAttempts=spearTab:CreateStat({Name="Percobaan spear",Value=0})
 local spearCompleted=spearTab:CreateStat({Name="Minigame spear selesai",Value=0})
@@ -7329,7 +7345,7 @@ local function nextSpearTarget(range,blocked)
     end
     return best,bestLanding,bestSurface
 end
-local autoSpearToggle=spearTab:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
+local autoSpearToggle=spearAutoCard:CreateToggle({Name="Auto Spear Berulang",Default=false,Flag="AutoSpear",Callback=function(on,active)
     spearSerial=spearSerial+1
     if not on then
         spearRunning=false
