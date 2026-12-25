@@ -3232,6 +3232,19 @@ end)()
 
 -- Fisch gameplay hub; custom UI from the user-provided file.
 if game.PlaceId ~= 16732694052 then return end
+local mobileSupport={tabs={},initStatus={}}
+function mobileSupport.requireIsolated(moduleScript)
+    local finished,ok,result=false,false,nil
+    task.spawn(function()
+        ok,result=pcall(require,moduleScript)
+        finished=true
+    end)
+    local deadline=os.clock()+25
+    while not finished and os.clock()<deadline do task.wait() end
+    if not finished then error("require modul game melewati batas 25 detik",2) end
+    if not ok then error(result,2) end
+    return result
+end
 if type(getgenv)~="function" then
     getgenv=function() return _G end
 end
@@ -3294,7 +3307,7 @@ local castRF = net:FindFirstChild("RF/FishingRod/Cast")
 local shakeRE = net:FindFirstChild("RE/LureShake/Shake")
 local sellRF = events:FindFirstChild("SellAll")
 local reelController
-pcall(function() reelController = require(RS.client.legacyControllers.ReelController) end)
+pcall(function() reelController = mobileSupport.requireIsolated(RS.client.legacyControllers.ReelController) end)
 
 local Window = SN:CreateWindow({
     Title = "Zlaix Hub",
@@ -3328,7 +3341,8 @@ local infoTab = Window:CreateTab({Name="Info",Icon="info"})
 local settingsTab = Window:CreateTab({Name="Settings",Icon="settings",Group="UTILITY"})
 -- Register every late-built page before any game-data lookup. On mobile, streamed
 -- folders can arrive later; navigation should remain present while modules load.
-local mobileSupport = {tabs={},initStatus={}}
+mobileSupport.tabs={}
+mobileSupport.initStatus={}
 mobileSupport.tabs.Christmas = Window:CreateTab({Name="Christmas",Icon="gift",Group="FISCHMAS"})
 mobileSupport.tabs.Inventory = Window:CreateTab({Name="Inventory",Icon="package",Group="UTILITY"})
 mobileSupport.tabs.Visuals = Window:CreateTab({Name="Visuals",Icon="sun"})
@@ -3411,10 +3425,10 @@ local snappedBobbers = setmetatable({}, {__mode="k"})
 local selectedZone = "Current Spot"
 local lastZoneMove = 0
 local library
-pcall(function() library = require(RS.shared.modules.library) end)
+pcall(function() library = mobileSupport.requireIsolated(RS.shared.modules.library) end)
 
 local function serverFishCount()
-    local controller=require(RS.client.legacyControllers.DataController)
+    local controller=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
     local data=controller.InventoryReplicator.Data
     local total=0
     for _,entry in pairs(data and data.Inventory or {}) do
@@ -4209,7 +4223,7 @@ local keepSpecialFav=true
 local favRE=net:FindFirstChild("RE/Backpack/Favourite")
 local function unfavouriteFishesOnce()
     if not favRE then return false,"remote Favourite tidak ditemukan" end
-    local dc=require(RS.client.legacyControllers.DataController)
+    local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
     local inv=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}
     local count=0
     for key,entry in pairs(inv) do
@@ -4240,7 +4254,7 @@ sellTab:CreateToggle({Name="Show Trade Value (Estimasi C$)",Default=false,Flag="
     while active() and alive() do
         local totalVal=0
         pcall(function()
-            local dc=require(RS.client.legacyControllers.DataController)
+            local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
             local inv=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}
             for _,entry in pairs(inv) do
                 local f=library and library.fish and library.fish[entry.name]
@@ -4454,7 +4468,7 @@ do
                 end
             end
         end
-        local ok,locations=pcall(function() return require(RS.shared.modules.library.locations) end)
+        local ok,locations=pcall(function() return mobileSupport.requireIsolated(RS.shared.modules.library.locations) end)
         if ok then
             for name,data in pairs(locations) do
                 local entry=catalog[normalize(canonical(name))]
@@ -4708,7 +4722,7 @@ tpTab:CreateButton({Name="TP ke Enchant Rod",Callback=function()
 end})
 
 local helper
-pcall(function() helper=require(RS.shared.modules.SharedDataHelper) end)
+pcall(function() helper=mobileSupport.requireIsolated(RS.shared.modules.SharedDataHelper) end)
 local rodCatalog=library and library.rods or {}
 local rodNames={}
 for name,data in pairs(rodCatalog) do
@@ -4796,10 +4810,10 @@ rodDetails()
 
 local questCatalog,questShared,simpleFetch,questProps
 pcall(function()
-    questCatalog=require(RS.shared.modules.Quests)
-    questShared=require(RS.shared.modules.QuestShared)
-    simpleFetch=require(RS.shared.modules.SimpleFetchQuests)
-    questProps=require(RS.shared.modules.library.questProps)
+    questCatalog=mobileSupport.requireIsolated(RS.shared.modules.Quests)
+    questShared=mobileSupport.requireIsolated(RS.shared.modules.QuestShared)
+    simpleFetch=mobileSupport.requireIsolated(RS.shared.modules.SimpleFetchQuests)
+    questProps=mobileSupport.requireIsolated(RS.shared.modules.library.questProps)
 end)
 do
     local model=(function()
@@ -4953,8 +4967,8 @@ return function(D,Model)
     local questDropdown
     local calendar
     local dc
-    pcall(function() calendar=require(RS.shared.modules.AdventCalendar) end)
-    pcall(function() dc=require(RS.client.legacyControllers.DataController) end)
+    pcall(function() calendar=mobileSupport.requireIsolated(RS.shared.modules.AdventCalendar) end)
+    pcall(function() dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
     local STATE={[1]="Belum dimulai",[2]="Sedang dikerjakan",[3]="Siap diserahkan",[4]="Hadiah diterima"}
     local function readPath(path)
         if not shared or type(shared.ReadDataPath)~="function" then return end
@@ -5439,7 +5453,7 @@ return function(D,Model)
     end
     local function santaCollectQuestProps(questId)
         local qp
-        pcall(function() qp=require(RS.shared.modules.QuestProps) end)
+        pcall(function() qp=mobileSupport.requireIsolated(RS.shared.modules.QuestProps) end)
         if not qp or type(qp.SetsForQuest)~="function" then return false end
         local sets=qp.SetsForQuest(questId)
         local localProps=workspace:FindFirstChild("LocalQuestProps")
@@ -5640,7 +5654,7 @@ return function(D,Model)
     local function santaEquipFischmasCosmetic()
         local accRF=RS:FindFirstChild("packages") and RS.packages:FindFirstChild("Net") and RS.packages.Net:FindFirstChild("RF/AccessoryService/ToggleAccessory")
         local accData
-        pcall(function() accData=require(RS.shared.modules.library.items.accessorydata) end)
+        pcall(function() accData=mobileSupport.requireIsolated(RS.shared.modules.library.items.accessorydata) end)
         local data=dc and dc.InventoryReplicator and dc.InventoryReplicator.Data
         if not (accRF and accData and data and data.Inventory) then return false end
         local c=player.Character
@@ -6027,7 +6041,7 @@ return function(D,Model)
         local list=getPeppermintSideQuests()
         if #list==0 then return false,"semua side quest NPC Peppermint sudah selesai" end
         local simpleFetchMod
-        pcall(function() simpleFetchMod=require(RS.shared.modules.SimpleFetchQuests) end)
+        pcall(function() simpleFetchMod=mobileSupport.requireIsolated(RS.shared.modules.SimpleFetchQuests) end)
         for _,entry in ipairs(list) do
             local id,q=entry.id,entry.q
             local st=questShared:GetState(player,id)
@@ -6584,9 +6598,9 @@ end
 do
 local resourceController,accessoryData,dataController
 pcall(function()
-    resourceController=require(RS.client.legacyControllers.EnvironmentResourceController)
-    accessoryData=require(RS.shared.modules.library.items.accessorydata)
-    dataController=require(RS.client.legacyControllers.DataController)
+    resourceController=mobileSupport.requireIsolated(RS.client.legacyControllers.EnvironmentResourceController)
+    accessoryData=mobileSupport.requireIsolated(RS.shared.modules.library.items.accessorydata)
+    dataController=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
 end)
 local accessoryRF=net:FindFirstChild("RF/AccessoryService/ToggleAccessory")
 local oxygenGuard=false
@@ -7099,7 +7113,7 @@ local moduleOk,moduleErr=pcall(function()
     local function startContact()
         if contactOn then return true end
         if type(hookfunction)~="function" or type(restorefunction)~="function" then return false,"executor tidak mendukung perlindungan kontak" end
-        local ok,controller=pcall(function() return require(RS.client.legacyControllers.RoamingFishController) end)
+        local ok,controller=pcall(function() return mobileSupport.requireIsolated(RS.client.legacyControllers.RoamingFishController) end)
         local target=ok and controller.TickContact
         if type(target)~="function" then return false,"fungsi kontak ikan tidak ditemukan" end
         if type(isfunctionhooked)=="function" then
@@ -7186,9 +7200,9 @@ do
 local moduleOk,moduleErr=pcall(function()
 local stabController,spearHandler,spearCatalog
 pcall(function()
-    stabController=require(RS.client.legacyControllers.StabController)
-    spearHandler=require(RS.client.legacyControllers.QuickAccessController.TargetHandlers.spear)
-    spearCatalog=require(RS.shared.modules.library.spears)
+    stabController=mobileSupport.requireIsolated(RS.client.legacyControllers.StabController)
+    spearHandler=mobileSupport.requireIsolated(RS.client.legacyControllers.QuickAccessController.TargetHandlers.spear)
+    spearCatalog=mobileSupport.requireIsolated(RS.shared.modules.library.spears)
 end)
 local spearRF=net:FindFirstChild("RF/SpearFishing/Minigame")
 local spearStatus=spearTab:CreateLabel("Spear: siap")
@@ -7545,7 +7559,7 @@ end})
     local bestiaryUseSpear=false
     local bestiaryStatus=fishInfoTab:CreateLabel("Auto Bestiary: OFF")
     local function missingBestiaryLocations()
-        local dc=require(RS.client.legacyControllers.DataController)
+        local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
         local discovered=dc and dc.BestiaryReplicator and dc.BestiaryReplicator.Data or {}
         local locs={["Auto (Semua Lokasi Hilang)"]=true}
         local list={"Auto (Semua Lokasi Hilang)"}
@@ -7572,7 +7586,7 @@ end})
         end
         local lastTargetLoc=nil
         while active() and alive() do
-            local dc=require(RS.client.legacyControllers.DataController)
+            local dc=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
             local discovered=dc and dc.BestiaryReplicator and dc.BestiaryReplicator.Data or {}
             local targetFish,targetLoc
             for name,data in pairs(fishCatalog) do
@@ -7709,7 +7723,7 @@ local moduleOk,moduleErr=pcall(function()
 local eventKeywords={"kraken","scylla","megalodon","orca","whale","moby","leviathan","serpent","shark","turkey"}
 local dynamicEventNames={}
 pcall(function()
-    for id,name in pairs(require(RS.shared.data.HuntNames)) do
+    for id,name in pairs(mobileSupport.requireIsolated(RS.shared.data.HuntNames)) do
         dynamicEventNames[string.lower(string.gsub(id,"[^%w]",""))]=true
         dynamicEventNames[string.lower(string.gsub(name,"[^%w]",""))]=true
     end
@@ -7764,8 +7778,8 @@ local boatSpawnRF=net:FindFirstChild("RF/Boats/Spawn")
 local boatPurchaseRF=net:FindFirstChild("RF/Boats/Purchase")
 local vesselCatalog={}
 pcall(function()
-    vesselCatalog=require(RS.shared.modules.vessels).library
-    boatPhysics=require(RS.client.legacyControllers.BoatController.BoatPhysics)
+    vesselCatalog=mobileSupport.requireIsolated(RS.shared.modules.vessels).library
+    boatPhysics=mobileSupport.requireIsolated(RS.client.legacyControllers.BoatController.BoatPhysics)
 end)
 if getgenv().SNBoatAutopilotCleanup then pcall(getgenv().SNBoatAutopilotCleanup) end
 local boatStatus=eventTab:CreateLabel("Kapal: siap")
@@ -8181,15 +8195,15 @@ local moduleOk,moduleErr=pcall(function()
     local otherSkinSec=mobileSupport.tabs.Fun:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
 
     local dcRef,AssetsMod,RodSkinsMod,RodSkinsEquipMod,CharMod,MonetizationMod,LegacyDataMod,SettingsCtrl,EmitMod
-    pcall(function() dcRef=require(RS.client.legacyControllers.DataController) end)
-    pcall(function() AssetsMod=require(RS.shared.utils.assets) end)
-    pcall(function() RodSkinsMod=require(RS.shared.modules.RodSkins) end)
-    pcall(function() RodSkinsEquipMod=require(RS.client.legacyControllers.EquipmentController.Components.Rods.RodSkinsEquipment) end)
-    pcall(function() CharMod=require(RS.shared.modules.character) end)
-    pcall(function() MonetizationMod=require(RS.shared.Monetization) end)
-    pcall(function() LegacyDataMod=require(RS.client.modules.legacyLocalPlayerData) end)
-    pcall(function() SettingsCtrl=require(RS.client.legacyControllers.SettingsController) end)
-    pcall(function() EmitMod=require(RS.packages.emit) end)
+    pcall(function() dcRef=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
+    pcall(function() AssetsMod=mobileSupport.requireIsolated(RS.shared.utils.assets) end)
+    pcall(function() RodSkinsMod=mobileSupport.requireIsolated(RS.shared.modules.RodSkins) end)
+    pcall(function() RodSkinsEquipMod=mobileSupport.requireIsolated(RS.client.legacyControllers.EquipmentController.Components.Rods.RodSkinsEquipment) end)
+    pcall(function() CharMod=mobileSupport.requireIsolated(RS.shared.modules.character) end)
+    pcall(function() MonetizationMod=mobileSupport.requireIsolated(RS.shared.Monetization) end)
+    pcall(function() LegacyDataMod=mobileSupport.requireIsolated(RS.client.modules.legacyLocalPlayerData) end)
+    pcall(function() SettingsCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.SettingsController) end)
+    pcall(function() EmitMod=mobileSupport.requireIsolated(RS.packages.emit) end)
 
     local allRodsList={"Rod Sedang Dipakai (Auto)"}
     for name in pairs(library and library.rods or {}) do
@@ -8825,7 +8839,7 @@ local moduleOk,moduleErr=pcall(function()
             if S.unlockRodSkins then
                 task.defer(function()
                     pcall(function()
-                        local HudCtrl=require(RS.client.legacyControllers.HudController)
+                        local HudCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.HudController)
                         local sf=HudCtrl:GetSafeZone().equipment.Container.Rods.Skins.ScrollingFrame
                         for _,frame in ipairs(sf:GetChildren()) do
                             if frame:IsA("Frame") and frame:FindFirstChild("Equip") then
@@ -9290,7 +9304,7 @@ local moduleOk,moduleErr=pcall(function()
             -- Hook Equipment Bag Bobber / Lantern / Halo [Equip] clicks so clicking in-game also applies 3D visuals!
             task.delay(0.5,function()
                 pcall(function()
-                    local HudCtrl=require(RS.client.legacyControllers.HudController)
+                    local HudCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.HudController)
                     local right=HudCtrl:GetSafeZone().equipment.Right.Container
                     local function hookList(sf,cb)
                         if not sf then return end
