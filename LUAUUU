@@ -2079,6 +2079,7 @@ local SN = (function()
 				secCount = 0,
 				leftCount = 0,
 				rightCount = 0,
+				sections = {},
 				defaultSec = nil,
 			}
 			table.insert(allTabs, tabObj)
@@ -2108,6 +2109,46 @@ local SN = (function()
 
 			local Tab = {}
 
+			local sectionReflowQueued = false
+			local function rebalanceSections()
+				if not page.Parent then return end
+				local leftHeight, rightHeight = 0, 0
+				local leftCount, rightCount = 0, 0
+				for _, entry in ipairs(tabObj.sections) do
+					local card = entry.card
+					if card and card.Parent then
+						local target
+						if isPortraitMode then
+							target = leftCol
+						elseif leftHeight <= rightHeight then
+							target = leftCol
+						else
+							target = rightCol
+						end
+						if card.Parent ~= target then card.Parent = target end
+						if card.LayoutOrder ~= entry.order then card.LayoutOrder = entry.order end
+						local cardHeight = math.max(48, card.AbsoluteSize.Y)
+						if target == leftCol then
+							leftHeight = leftHeight + cardHeight + 10
+							leftCount = leftCount + 1
+						else
+							rightHeight = rightHeight + cardHeight + 10
+							rightCount = rightCount + 1
+						end
+					end
+				end
+				tabObj.leftCount, tabObj.rightCount = leftCount, rightCount
+				task.defer(syncPageCanvas)
+			end
+			local function queueSectionReflow()
+				if sectionReflowQueued then return end
+				sectionReflowQueued = true
+				task.delay(0.12, function()
+					sectionReflowQueued = false
+					rebalanceSections()
+				end)
+			end
+
 			function Tab:CreateSection(secTitle, forcedCol)
 				tabObj.secCount = tabObj.secCount + 1
 				local colParent = leftCol
@@ -2134,6 +2175,9 @@ local SN = (function()
 					BackgroundColor3 = P.CardBg,
 					LayoutOrder = tabObj.secCount,
 				}, colParent)
+				local sectionEntry = { card = card, order = tabObj.secCount }
+				table.insert(tabObj.sections, sectionEntry)
+				card:GetPropertyChangedSignal("AbsoluteSize"):Connect(queueSectionReflow)
 				addCorner(card, 11)
 				local cStroke = addStroke(card, P.CardStroke, 1, 0)
 				mk("UIGradient", {
@@ -3093,6 +3137,7 @@ local SN = (function()
 					return api
 				end
 
+				queueSectionReflow()
 				return Sec
 			end
 
