@@ -6,6 +6,7 @@ local SN = (function()
 	local CoreGui = game:GetService("CoreGui")
 	local Players = game:GetService("Players")
 	local lp = Players.LocalPlayer
+	local newInstance = Instance.new
 
 	local Lib = {}
 	Lib.Flags = {}
@@ -88,7 +89,7 @@ local SN = (function()
 	end
 
 	local function mk(cls, props, parent)
-		local o = Instance.new(cls)
+		local o = newInstance(cls)
 		if props then
 			for k, v in pairs(props) do
 				o[k] = v
@@ -166,7 +167,7 @@ local SN = (function()
 		local function canParentGui(parent)
 			if not parent then return false end
 			local ok, probe = pcall(function()
-				local gui = Instance.new("ScreenGui")
+				local gui = newInstance("ScreenGui")
 				gui.Name = "SNGuiParentProbe"
 				gui.ResetOnSpawn = false
 				gui.Parent = parent
@@ -178,6 +179,8 @@ local SN = (function()
 			end
 			return false
 		end
+		local playerGui = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10)
+		if canParentGui(playerGui) then return playerGui end
 		if type(gethui) == "function" then
 			local ok, h = pcall(gethui)
 			if ok and canParentGui(h) then return h end
@@ -186,8 +189,6 @@ local SN = (function()
 		if (not okStudio or not isStudio) and canParentGui(CoreGui) then
 			return CoreGui
 		end
-		local playerGui = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 10)
-		if canParentGui(playerGui) then return playerGui end
 		return playerGui or lp
 	end
 
@@ -3235,8 +3236,8 @@ end)()
 
 -- Fisch gameplay hub; custom UI from the user-provided file.
 if game.PlaceId ~= 16732694052 then return end
-warn("[SN] DeltaCompat build loaded: isolated game-module requires + inline UI callbacks")
-local mobileSupport={tabs={},initStatus={}}
+warn("[SN] DeltaCompat build loaded: PlayerGui root + cached Instance constructor")
+local mobileSupport={tabs={},initStatus={},instanceNew=Instance.new}
 function mobileSupport.requireIsolated(moduleScript)
     local finished,ok,result=false,false,nil
     task.spawn(function()
@@ -5104,7 +5105,7 @@ return function(D,Model)
                         local distance=root and string.format(" · %.0f studs",(root.Position-point).Magnitude) or ""
                         table.insert(lines,tag..distance..string.format(" · GPS %.0f, %.0f, %.0f",point.X,point.Y,point.Z))
                         if markerOn and #markers<8 then
-                            local highlight=Instance.new("Highlight")
+                            local highlight=mobileSupport.instanceNew("Highlight")
                             highlight.Name="ZlaixFischmasObjective"
                             highlight.Adornee=target
                             highlight.FillColor=Color3.fromRGB(245,184,66)
@@ -7277,7 +7278,7 @@ local function standOnSpearPlatform(surface)
     local root=c and c:FindFirstChild("HumanoidRootPart")
     if not (h and root) or h.Health<=0 or h.SeatPart then return false end
     if not spearPlatform or not spearPlatform.Parent then
-        spearPlatform=Instance.new("Part")
+        spearPlatform=mobileSupport.instanceNew("Part")
         spearPlatform.Name="SN_SpearBreathingPlatform"
         spearPlatform.Size=Vector3.new(10,1,10)
         spearPlatform.Anchored=true
@@ -8441,7 +8442,7 @@ local moduleOk,moduleErr=pcall(function()
         end
         if skinHandle and skinHandle:IsA("BasePart") then
             skinModel:PivotTo(targetHandle.CFrame)
-            local wc=Instance.new("Weld")
+            local wc=mobileSupport.instanceNew("Weld")
             wc.Name="SN_SkinRootWeld"
             wc.Part0=targetHandle
             wc.Part1=skinHandle
@@ -8450,7 +8451,7 @@ local moduleOk,moduleErr=pcall(function()
             wc.Parent=skinHandle
             for _,d in ipairs(skinModel:GetDescendants()) do
                 if d:IsA("BasePart") and d~=skinHandle and not d:FindFirstChildWhichIsA("JointInstance") and not d:FindFirstChildWhichIsA("WeldConstraint") then
-                    local extraWc=Instance.new("WeldConstraint")
+                    local extraWc=mobileSupport.instanceNew("WeldConstraint")
                     extraWc.Part0=skinHandle
                     extraWc.Part1=d
                     extraWc.Parent=d
@@ -8475,12 +8476,12 @@ local moduleOk,moduleErr=pcall(function()
                     if auraClone:IsA("BasePart") then
                         auraClone.CanCollide=false auraClone.Massless=true auraClone.Anchored=false auraClone.Transparency=1
                         auraClone.CFrame=skinHandle.CFrame
-                        local aw=Instance.new("WeldConstraint") aw.Part0=skinHandle aw.Part1=auraClone aw.Parent=auraClone
+                        local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=auraClone aw.Parent=auraClone
                     else
                         auraClone:PivotTo(skinHandle.CFrame)
                         for _,ad in ipairs(auraClone:GetDescendants()) do
                             if ad:IsA("BasePart") then
-                                local aw=Instance.new("WeldConstraint") aw.Part0=skinHandle aw.Part1=ad aw.Parent=ad
+                                local aw=mobileSupport.instanceNew("WeldConstraint") aw.Part0=skinHandle aw.Part1=ad aw.Parent=ad
                             end
                         end
                     end
@@ -8597,7 +8598,7 @@ local moduleOk,moduleErr=pcall(function()
                         else
                             for _,p in ipairs(acc:GetDescendants()) do
                                 if p:IsA("BasePart") then
-                                    local wc=Instance.new("WeldConstraint")
+                                    local wc=mobileSupport.instanceNew("WeldConstraint")
                                     wc.Part0=limb wc.Part1=p wc.Parent=p
                                 end
                             end
@@ -8981,7 +8982,7 @@ local moduleOk,moduleErr=pcall(function()
                         if not spawnedCustom then
                             pcall(function()
                                 local fxFolder=RS:FindFirstChild("resources") and RS.resources:FindFirstChild("replicated") and RS.resources.replicated:FindFirstChild("fx")
-                                local castPart=Instance.new("Part")
+                                local castPart=mobileSupport.instanceNew("Part")
                                 castPart.Name="SN_UniversalCastVFX"
                                 castPart.Size=Vector3.new(1,1,1)
                                 castPart.Transparency=1
@@ -9114,7 +9115,7 @@ local moduleOk,moduleErr=pcall(function()
                                 bModel:PivotTo(sub.CFrame)
                                 for _,d in ipairs(bModel:GetDescendants()) do
                                     if d:IsA("BasePart") then
-                                        local wc=Instance.new("WeldConstraint")
+                                        local wc=mobileSupport.instanceNew("WeldConstraint")
                                         wc.Part0=sub wc.Part1=d wc.Parent=d
                                     end
                                 end
@@ -9210,7 +9211,7 @@ local moduleOk,moduleErr=pcall(function()
         model:PivotTo(head.CFrame * CFrame.new(0,1.6,0))
         for _,d in ipairs(model:GetDescendants()) do
             if d:IsA("BasePart") then
-                local wc=Instance.new("WeldConstraint")
+                local wc=mobileSupport.instanceNew("WeldConstraint")
                 wc.Part0=head wc.Part1=d wc.Parent=d
             end
         end
@@ -9235,7 +9236,7 @@ local moduleOk,moduleErr=pcall(function()
         model:PivotTo(root.CFrame * CFrame.new(1.8,0.8,0.5))
         for _,d in ipairs(model:GetDescendants()) do
             if d:IsA("BasePart") then
-                local wc=Instance.new("WeldConstraint")
+                local wc=mobileSupport.instanceNew("WeldConstraint")
                 wc.Part0=root wc.Part1=d wc.Parent=d
             end
         end
@@ -9262,7 +9263,7 @@ local moduleOk,moduleErr=pcall(function()
             if bobVal then
                 for _,b in ipairs(allBobbers) do
                     if not bobVal:FindFirstChild(b) then
-                        local f=Instance.new("Folder")
+                        local f=mobileSupport.instanceNew("Folder")
                         f.Name=b f.Parent=bobVal
                         table.insert(S.createdInstances,f)
                     end
@@ -9273,7 +9274,7 @@ local moduleOk,moduleErr=pcall(function()
             if lanFolder then
                 for _,l in ipairs(allLanterns) do
                     if not lanFolder:FindFirstChild(l) then
-                        local bv=Instance.new("BoolValue")
+                        local bv=mobileSupport.instanceNew("BoolValue")
                         bv.Name=l bv.Value=true bv.Parent=lanFolder
                         table.insert(S.createdInstances,bv)
                     end
@@ -9299,7 +9300,7 @@ local moduleOk,moduleErr=pcall(function()
                     local gpFolder=LegacyDataMod.fetch():FindFirstChild("Gamepasses")
                     local gpId=tostring(MonetizationMod.gamepasses.Supporter.GamepassId)
                     if gpFolder and not gpFolder:FindFirstChild(gpId) then
-                        local f=Instance.new("BoolValue")
+                        local f=mobileSupport.instanceNew("BoolValue")
                         f.Name=gpId f.Value=true f.Parent=gpFolder
                         table.insert(S.createdInstances,f)
                     end
