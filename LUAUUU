@@ -7321,9 +7321,9 @@ questTab:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="
     end
     if alive() then SN.Flags.AutoGetRod:Set(false) end
 end})
-questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
+questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."});
 
-;(function()
+(function()
 local masteryLibrary
 pcall(function() masteryLibrary=mobileSupport.requireIsolated(RS.shared.modules.library.rods.mastery) end)
 local masteryData=masteryLibrary and masteryLibrary.Mastery or {}
