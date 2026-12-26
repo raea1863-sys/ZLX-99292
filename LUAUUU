@@ -3765,7 +3765,7 @@ local function notifyAutoFishCatch(before)
         until os.clock()>=deadline
         if not alive() or not autoCatchNotify then return end
         if not found then
-            SN:Notify({Title="Auto Fishing · ikan tertangkap",Content="Server mengonfirmasi tangkapan; detail berat/mutasi belum masuk ke inventaris.",Duration=5})
+            SN:Notify({Title="Auto Fishing · Fish caught",Content="The server confirmed the catch; weight/mutation details have not appeared in inventory yet.",Duration=5})
             return
         end
         local variants={}
@@ -3773,7 +3773,7 @@ local function notifyAutoFishCatch(before)
         if found.shiny then table.insert(variants,"Shiny") end
         if found.sparkling then table.insert(variants,"Sparkling") end
         local mutation=#variants>0 and table.concat(variants," + ") or "Normal"
-        local weight=found.weight and string.format("%.2f kg",found.weight) or "berat belum tersedia"
+local weight=found.weight and string.format("%.2f kg",found.weight) or "weight unavailable"
         SN:Notify({Title="Auto Fishing · "..found.name,Content=weight.." · "..mutation,Duration=6})
         if webhookEnabled and webhookCatchEnabled then
             sendFischWebhook("Ikan tertangkap · "..found.name,weight.." · "..mutation,"catch")
@@ -4452,11 +4452,11 @@ zoneCard:CreateButton({Name="TP ke Tepi Zona",Callback=function()
 end})
 local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default=false,Flag="AutoFishing",Callback=function(on,active)
     if not on then
-        getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — dihentikan dari kontrol")
+        getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — stopped by control")
         updateFishingSession("Idle",0)
-        setStatus("auto fishing berhenti") return
+        setStatus("Auto Fishing stopped") return
     end
-    getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: menyiapkan rod dan membaca pilihan zona")
+    getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: preparing rod and reading zone")
     local zoneHandle=SN.Flags.FishingZone
     local uiZone=zoneHandle and zoneHandle:Get()
     selectedZone=type(uiZone)=="string" and uiZone~="" and uiZone or "Current Spot"
@@ -4477,14 +4477,15 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
     cycleFailedByChoice=false
     if selectedZone~="Current Spot" then
         if not safeCall("Fishing Zone",function() return moveToBank(selectedZone) end) then
-            getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — zona "..tostring(selectedZone).." belum siap; pilih Current Spot")
+            getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — zone "..tostring(selectedZone).." is unavailable; select Current Spot")
             local flag=SN.Flags.AutoFishing if flag then flag:Set(false,true) end
             return
         end
         task.wait(1)
     end
     getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: ON — "..tostring(selectedZone))
-    setStatus(string.format("auto fishing aktif · reel %.0fx%s · min %.2fs",tonumber(RB.speed) or 7,RB.safeMode and " [Safe]" or "",tonumber(RB.minDur) or 1.25))
+    setStatus(string.format("Auto Fishing active · reel %.0fx%s · minimum %.2fs",tonumber(RB.speed) or 7,RB.safeMode and " [Safe]" or "",tonumber(RB.minDur) or 1.25))
+    local lastFishErrorWarnAt=0
     while active() and alive() do
         if spearRunning then break end
         local ok,err = pcall(function()
@@ -4492,7 +4493,7 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
             local h = c and c:FindFirstChildOfClass("Humanoid")
             if not (h and h.Health > 0) then return end
             local r = activityLock and rod() or equipRod()
-            if not r then getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: menunggu rod di karakter/backpack") setStatus("equip rod terlebih dahulu; rod belum tersedia di karakter/backpack") return end
+            if not r then getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: waiting for a rod in character/backpack") setStatus("Equip a rod first; no rod is available") return end
             local v = r:FindFirstChild("values")
             if not v then return end
             local state=v.state.Value
@@ -4518,22 +4519,31 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
                     end
                     lastCatchTime=now
                     if sessionCatchStart then rateStat:Set((caughtCount()-sessionCatchStart)*60/math.max(now-sessionStarted,1)) end
-                    setStatus("ikan tertangkap: +"..tostring(gained))
+                    setStatus("Fish caught: +"..tostring(gained))
                     updateFishingSession("Catch",100)
                 elseif pendingIntentionalFail then
                     intentionalFailStat:Add(1)
                     player:SetAttribute("SNIntentionalFishingFailures",intentionalFailStat:Get())
                     abortedCycles=0
-                    setStatus("gagal sesuai slider; lanjut cast berikutnya")
+                    setStatus("Intentional miss completed; continuing the next cast")
                 else
                     abortedCycles=abortedCycles+1
-                    setStatus("cast batal tanpa ikan ("..tostring(abortedCycles).."/2)")
+                    setStatus("No catch on cycle "..tostring(abortedCycles).."; continuing")
                 end
                 pendingResultAt=0
                 pendingResultReeled=false
                 pendingIntentionalFail=false
             end
-            if abortedCycles>=2 then return end
+            if abortedCycles>=2 then
+                abortedCycles=0
+                rejectedCasts=0
+                cycleCatchBefore=caughtCount()
+                pendingResultAt=0
+                previousRodState=state
+                cycleReachedReel=false
+                setStatus("Two empty cycles; retrying the same fishing flow")
+                task.wait(0.35)
+            end
             if v.state.Value == 3 then
                 local inventoryBefore=fishingInventorySnapshot()
                 local castAccepted,detail=tryCast()
@@ -4546,15 +4556,25 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
         end)
         if ok then fishErrors=0 else
             fishErrors=fishErrors+1
-            if fishErrors==1 then warn("[SN] Auto Fishing: "..tostring(err)) end
-            if fishErrors>=5 then setStatus("auto fishing berhenti: error berulang") break end
+            if fishErrors==1 and os.clock()-lastFishErrorWarnAt>=20 then
+                lastFishErrorWarnAt=os.clock()
+                warn("[SN] Auto Fishing retrying after error: "..tostring(err))
+            end
+            if fishErrors>=5 then
+                setStatus("Auto Fishing encountered repeated errors; waiting and retrying")
+                fishErrors=0
+                task.wait(1.5)
+            end
         end
-        if rejectedCasts>=3 then setStatus("auto fishing berhenti: cast ditolak server") break end
-        if abortedCycles>=2 then setStatus("auto fishing berhenti: siklus batal 2 kali; pindah Fishing Zone") break end
+        if rejectedCasts>=3 then
+            setStatus("Server rejected several casts; waiting before retry")
+            rejectedCasts=0
+            castRetryAt=math.max(castRetryAt,os.clock()+3)
+        end
         task.wait(0.05)
     end
     if alive() then
-        local reason=rejectedCasts>=3 and "cast ditolak server" or abortedCycles>=2 and "dua siklus tidak menghasilkan ikan" or fishErrors>=5 and "error berulang" or "kontrol dihentikan"
+        local reason="control stopped"
         getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: OFF — "..reason)
         updateFishingSession("Idle",0)
     end
@@ -4855,7 +4875,7 @@ local function ensurePurchaseItemLoaded(name,data)
 end
 local function teleportToPurchaseNpc(name,data)
     if purchaseBusy or manualTravelBusy or activityLock then return false,"tunggu aktivitas/transaksi selesai" end
-    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoEnchant"}) do
+    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoAuroraTotem","AutoEnchant"}) do
         local handle=SN.Flags[flagName]
         if handle and handle:Get() then handle:Set(false) end
     end
@@ -5143,7 +5163,7 @@ do
         local moved=false
         local previousLock=activityLock
         local ok,why=xpcall(function()
-            for _,flag in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoEnchant"}) do
+            for _,flag in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoAuroraTotem","AutoEnchant"}) do
                 local handle=SN.Flags[flag]
                 if handle and handle:Get() then handle:Set(false) end
             end
@@ -7639,6 +7659,8 @@ end)();
 
 (function()
 local itemCatalog=library and library.items or {}
+local totemShopCard=totemTab:CreateSection("Totem Shop",1)
+local autoTotemCard=totemTab:CreateSection("Auto Totem Cycle",2)
 local totemNames={}
 for name in pairs(itemCatalog) do
     if type(name)=="string" and string.find(string.lower(name),"totem",1,true) then
@@ -7648,82 +7670,296 @@ end
 table.sort(totemNames)
 local chosenTotem=totemNames[1] or "Clearcast Totem"
 local totemAmount=1
-local totemInfo=totemTab:CreateParagraph({Title="Totem terpilih",Content="Pilih totem untuk melihat harga."})
+local autoAuroraBuyAmount=25
+local autoTotemPurchaseBusy=false
+local totemDataController
+local totemInfo=totemShopCard:CreateParagraph({Title="Selected Totem",Content="Choose a totem to view its price."})
 local function totemDetails()
     local data=itemCatalog[chosenTotem]
     local price=data and tonumber(data.Price)
     local model=purchaseInteractable(chosenTotem)
-    totemInfo:SetContent("Harga: "..(price and tostring(price).." C$" or "quest/event/toko khusus").." | Lokasi: "..(model and "termuat" or "belum termuat").."\n"..tostring(data and (data.EquippedHint or data.Hint) or ""))
+    totemInfo:SetContent("Price: "..(price and tostring(price).." C$" or "quest/event/special shop").." | Shop: "..(model and "loaded" or "not loaded").."\n"..tostring(data and (data.EquippedHint or data.Hint) or "No item details available."))
 end
-totemTab:CreateDropdown({Name="Pilih Totem ("..tostring(#totemNames)..")",Options=totemNames,Default=chosenTotem,Flag="TotemTarget",Callback=function(v)
+totemShopCard:CreateDropdown({Name="Select Totem ("..tostring(#totemNames)..")",Options=totemNames,Default=chosenTotem,Flag="TotemTarget",Callback=function(v)
     chosenTotem=v
     totemDetails()
 end})
-totemTab:CreateButton({Name="Refresh Totem",Callback=totemDetails})
-totemTab:CreateButton({Name="TP ke NPC / Toko Totem",Callback=function()
-    safeCall("TP Totem",function() return teleportToPurchaseNpc(chosenTotem,itemCatalog[chosenTotem]) end)
+totemShopCard:CreateButton({Name="Refresh Totem Shop",Callback=totemDetails})
+totemShopCard:CreateButton({Name="Teleport to Totem Seller",Callback=function()
+    safeCall("Totem Teleport",function() return teleportToPurchaseNpc(chosenTotem,itemCatalog[chosenTotem]) end)
 end})
-totemTab:CreateSlider({Name="Jumlah Beli",Min=1,Max=100,Default=1,Step=1,Flag="TotemAmount",Callback=function(n) totemAmount=n end})
-local function buyTotem()
-    local data=itemCatalog[chosenTotem]
-    if not data then return false,"totem tidak ada di katalog" end
+totemShopCard:CreateSlider({Name="Purchase Amount",Min=1,Max=100,Default=1,Step=1,Flag="TotemAmount",Callback=function(n) totemAmount=n end})
+local function buyTotem(forcedName,forcedAmount)
+    local name=tostring(forcedName or chosenTotem)
+    local amount=math.clamp(math.floor(tonumber(forcedAmount) or tonumber(totemAmount) or 1),1,100)
+    local data=itemCatalog[name]
+    if not data then return false,"Totem is not in the item catalog" end
     local price=tonumber(data.Price)
-    if not price or price==math.huge then return false,"totem ini memerlukan quest, event, atau toko khusus" end
+    if not price or price==math.huge then return false,"This totem requires a quest, event, or special shop" end
     local cash=player.leaderstats:FindFirstChild("C$")
-    if not cash then return false,"saldo belum tersedia" end
-    if cash.Value<price*totemAmount then
-        SN:Notify({Title="Uang kurang",Content=chosenTotem.." perlu "..tostring(price*totemAmount).." C$; tersedia "..tostring(cash.Value),Duration=7})
-        return false,"uang tidak cukup"
+    if not cash then return false,"Cash balance is unavailable" end
+    if cash.Value<price*amount then
+        SN:Notify({Title="Not enough cash",Content=name.." requires "..tostring(price*amount).." C$; available: "..tostring(cash.Value),Duration=7})
+        return false,"Not enough cash"
     end
-    local model=purchaseInteractable(chosenTotem)
+    local model=purchaseInteractable(name)
     if not model then
         local loadReason
-        model,loadReason=ensurePurchaseItemLoaded(chosenTotem,data)
+        model,loadReason=ensurePurchaseItemLoaded(name,data)
         if not model then return false,loadReason end
     end
-    if not model then return false,"lokasi pembelian belum termuat di server ini" end
+    if not model then return false,"The purchase location is not loaded on this server" end
     local handle=model:FindFirstChild("handle") or model:FindFirstChildWhichIsA("BasePart",true)
     local prompt=model:FindFirstChild("PromptTemplate",true) or model:FindFirstChildWhichIsA("ProximityPrompt",true)
-    if not (handle and prompt) then return false,"prompt pembelian tidak tersedia" end
+    if not (handle and prompt) then return false,"The seller purchase prompt is unavailable" end
     local moved,why=approachShop(model,handle,prompt)
     if not moved then return false,why end
     task.wait(0.35)
     local beforeCash=cash.Value
     local promptOk,promptErr=activatePrompt(prompt)
     if not promptOk then return false,promptErr end
-    local confirmed,reason=confirmPurchase(chosenTotem,totemAmount)
+    local confirmed,reason=confirmPurchase(name,amount)
     if not confirmed then return false,reason end
     local started=os.clock()
     local received
     repeat
         task.wait(0.1)
-        received=player.Backpack:FindFirstChild(chosenTotem) or (player.Character and player.Character:FindFirstChild(chosenTotem))
+        local backpack=player:FindFirstChildOfClass("Backpack")
+        received=(backpack and backpack:FindFirstChild(name)) or (player.Character and player.Character:FindFirstChild(name))
     until (received and cash.Value<beforeCash) or not alive() or os.clock()-started>5
     totemDetails()
-    if not (received and cash.Value<beforeCash) then return false,"server belum mengonfirmasi item dan pembayaran" end
-    setStatus("totem dibeli: "..chosenTotem.."; -"..tostring(beforeCash-cash.Value).." C$")
+    if not (received and cash.Value<beforeCash) then return false,"The server did not confirm the item and payment" end
+    setStatus("Purchased "..name.."; -"..tostring(beforeCash-cash.Value).." C$")
     return true
 end
-totemTab:CreateButton({Name="Beli Totem Otomatis",Callback=function() safeCall("Totem",function() return withPurchase(buyTotem) end) end})
-totemTab:CreateToggle({Name="Auto Purchase Aurora Totem",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
-    if not on then return end
-    while active() and alive() do
-        local prev=chosenTotem
-        chosenTotem="Aurora Totem"
-        local ok=safeCall("Aurora Totem",function() return withPurchase(buyTotem) end)
-        chosenTotem=prev
-        if not ok then
-            for _=1,40 do if not (active() and alive()) then break end task.wait(0.25) end
-        else
-            task.wait(1)
-        end
-    end
+totemShopCard:CreateButton({Name="Buy Selected Totem",Callback=function() safeCall("Totem Purchase",function() return withPurchase(buyTotem) end) end})
+
+local autoTotemStatus=autoTotemCard:CreateLabel("Auto Totem: OFF")
+autoTotemCard:CreateSlider({Name="Aurora Totems per Purchase (0-75)",Min=0,Max=75,Default=25,Step=1,Flag="AutoAuroraBuyAmount",Callback=function(n)
+    autoAuroraBuyAmount=math.clamp(math.floor(tonumber(n) or 0),0,75)
 end})
-totemTab:CreateParagraph({Title="Catatan",Content="Membuka prompt, mengisi jumlah, mengonfirmasi, lalu memeriksa item dan pembayaran. Memerlukan objek toko yang termuat."})
+autoTotemCard:CreateParagraph({Title="How Auto Totem Works",Content="Checks your Aurora and Sundial Totem inventory. During daytime it uses a Sundial Totem when available, then waits for Night. At Night it uses an Aurora Totem unless an Aurora Borealis is already active. When Aurora stock is 5 or less, it travels to the Vertigo seller, buys the selected amount, and returns to your previous position. Set the purchase amount to 0 to disable automatic buying."})
+
+local function ownedTotemCount(name)
+    if not totemDataController then
+        local ok,controller=pcall(function() return mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
+        if ok then totemDataController=controller end
+    end
+    local inv=totemDataController and totemDataController.InventoryReplicator and totemDataController.InventoryReplicator.Data and totemDataController.InventoryReplicator.Data.Inventory
+    local total=0
+    if type(inv)=="table" then
+        for _,entry in pairs(inv) do
+            if type(entry)=="table" and entry.name==name then
+                total=total+math.max(0,tonumber(entry.sub and entry.sub.Stack) or 1)
+            end
+        end
+        if total>0 then return math.floor(total) end
+    end
+    local backpack=player:FindFirstChildOfClass("Backpack")
+    local containers={}
+    if player.Character then table.insert(containers,player.Character) end
+    if backpack then table.insert(containers,backpack) end
+    for _,container in ipairs(containers) do
+        local tool=container and container:FindFirstChild(name)
+        if tool and tool:IsA("Tool") then total=total+1 end
+    end
+    return total
+end
+
+local function currentCycle()
+    local worldConfig=RS:FindFirstChild("world")
+    local cycle=worldConfig and worldConfig:FindFirstChild("cycle")
+    return cycle and tostring(cycle.Value) or "Unknown"
+end
+
+local function auroraIsActive()
+    local active=workspace:FindFirstChild("active")
+    local constant=active and active:FindFirstChild("constant")
+    return constant and constant:FindFirstChild("Aurora Borealis")~=nil or false
+end
+
+local function activateTotem(name)
+    return withPurchase(function()
+        local char=player.Character
+        local humanoid=char and char:FindFirstChildOfClass("Humanoid")
+        local backpack=player:FindFirstChildOfClass("Backpack")
+        if not (char and humanoid and humanoid.Health>0 and backpack) then return false,"Character or backpack is not ready" end
+        if humanoid.SeatPart then return false,"Exit the vehicle before using a totem" end
+        local tool=char:FindFirstChild(name) or backpack:FindFirstChild(name)
+        if not (tool and tool:IsA("Tool")) then return false,"No "..name.." is available in inventory" end
+        local previousTool=char:FindFirstChildOfClass("Tool")
+        local before=ownedTotemCount(name)
+        if tool.Parent~=char then humanoid:EquipTool(tool) task.wait(0.2) end
+        local fired,fireError=pcall(function() tool:Activate() end)
+        if not fired then
+            if previousTool and previousTool.Parent and previousTool~=tool then pcall(function() humanoid:EquipTool(previousTool) end) end
+            return false,"Could not activate "..name..": "..tostring(fireError)
+        end
+        local started=os.clock()
+        local confirmed=false
+        repeat
+            task.wait(0.1)
+            if ownedTotemCount(name)<before then confirmed=true break end
+            if name=="Aurora Totem" and auroraIsActive() then confirmed=true break end
+            if name=="Sundial Totem" and currentCycle()=="Night" then confirmed=true break end
+        until not alive() or os.clock()-started>=5
+        if previousTool and previousTool.Parent and previousTool~=tool then pcall(function() humanoid:EquipTool(previousTool) end) end
+        if not confirmed then return false,name.." use was not confirmed by the game" end
+        return true
+    end)
+end
+
+local function findVertigoSeller()
+    local model=purchaseInteractable("Aurora Totem")
+    if model then return model end
+    local position
+    local ok,marker=pcall(function() return mobileSupport.poiChild("Vertigo") end)
+    if ok and marker then
+        pcall(function()
+            if marker:IsA("BasePart") then position=marker.Position
+            elseif marker:IsA("Model") then position=marker:GetPivot().Position end
+        end)
+    end
+    -- Verified Vertigo spawn used by this build when the streamed POI marker is absent.
+    position=position or Vector3.new(-100.7467,-492.9011,1053.5024)
+    local moved,moveReason=teleportTo(position,position.Y-60)
+    if not moved then return nil,"Could not reach Vertigo: "..tostring(moveReason) end
+    pcall(function() player:RequestStreamAroundAsync(position,5) end)
+    local deadline=os.clock()+6
+    repeat
+        model=purchaseInteractable("Aurora Totem")
+        if model then return model end
+        if not alive() then return nil,"Auto Totem was stopped" end
+        task.wait(0.15)
+    until os.clock()>=deadline
+    return nil,"Aurora Totem seller did not load at Vertigo"
+end
+
+local function autoBuyAurora()
+    if autoTotemPurchaseBusy then return false,"An Aurora purchase is already running" end
+    local amount=math.clamp(math.floor(tonumber(autoAuroraBuyAmount) or 0),0,75)
+    if amount<=0 then return false,"Purchase amount is 0" end
+    local char=player.Character
+    local humanoid=char and char:FindFirstChildOfClass("Humanoid")
+    local root=char and char:FindFirstChild("HumanoidRootPart")
+    if not (char and humanoid and root and humanoid.Health>0) then return false,"Character is not ready" end
+    if humanoid.SeatPart then return false,"Exit the vehicle before automatic purchase" end
+    local savedPivot=char:GetPivot()
+    autoTotemPurchaseBusy=true
+    local ok,reason=withPurchase(function()
+        local model=purchaseInteractable("Aurora Totem")
+        if not model then
+            local seller,sellerError=findVertigoSeller()
+            if not seller then return false,sellerError end
+        end
+        return buyTotem("Aurora Totem",amount)
+    end)
+    if player.Character==char and char.Parent and humanoid.Health>0 then
+        pcall(function() player:RequestStreamAroundAsync(savedPivot.Position,4) end)
+        pcall(function()
+            char:PivotTo(savedPivot)
+            local currentRoot=char:FindFirstChild("HumanoidRootPart")
+            if currentRoot then
+                currentRoot.AssemblyLinearVelocity=Vector3.zero
+                currentRoot.AssemblyAngularVelocity=Vector3.zero
+            end
+        end)
+    end
+    autoTotemPurchaseBusy=false
+    return ok,reason
+end
+
+autoTotemCard:CreateToggle({Name="Auto Totem Cycle",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
+    if not on then autoTotemStatus:SetText("Auto Totem: OFF") return end
+    local lastSundialAttempt=-math.huge
+    local lastAuroraAttempt=-math.huge
+    local lastPurchaseAttempt=-math.huge
+    local sundialUsedThisDay=false
+    local auroraUsedThisNight=false
+    local lastErrorAt=0
+    autoTotemStatus:SetText("Auto Totem: checking inventory and world cycle")
+    while active() and alive() do
+        local ok,err=pcall(function()
+            local auroraCount=ownedTotemCount("Aurora Totem")
+            local sundialCount=ownedTotemCount("Sundial Totem")
+            local cycle=currentCycle()
+            local night=cycle=="Night"
+            if auroraCount<=5 then
+                if autoAuroraBuyAmount<=0 then
+                    autoTotemStatus:SetText("Auto Totem: "..tostring(auroraCount).." Aurora Totems; purchase amount is 0")
+                elseif os.clock()-lastPurchaseAttempt>=12 then
+                    lastPurchaseAttempt=os.clock()
+                    autoTotemStatus:SetText("Auto Totem: Aurora stock is low; travelling to the Vertigo seller")
+                    local bought,buyReason=autoBuyAurora()
+                    if not bought then
+                        autoTotemStatus:SetText("Auto Totem: purchase retry — "..tostring(buyReason))
+                        return
+                    end
+                    task.wait(0.5)
+                    auroraCount=ownedTotemCount("Aurora Totem")
+                    autoTotemStatus:SetText("Auto Totem: purchased; returned to previous position")
+                end
+            end
+            if not night then
+                auroraUsedThisNight=false
+                if sundialCount>0 and not sundialUsedThisDay and os.clock()-lastSundialAttempt>=20 then
+                    lastSundialAttempt=os.clock()
+                    autoTotemStatus:SetText("Auto Totem: daytime detected; activating Sundial Totem")
+                    local used,useReason=activateTotem("Sundial Totem")
+                    if used then
+                        sundialUsedThisDay=true
+                        autoTotemStatus:SetText("Auto Totem: Sundial activated; waiting for Night")
+                    else
+                        autoTotemStatus:SetText("Auto Totem: Sundial retry — "..tostring(useReason))
+                    end
+                elseif sundialCount<=0 then
+                    autoTotemStatus:SetText("Auto Totem: waiting for Night; no Sundial Totem in inventory")
+                elseif sundialUsedThisDay then
+                    autoTotemStatus:SetText("Auto Totem: Sundial already used; waiting for Night")
+                else
+                    autoTotemStatus:SetText("Auto Totem: waiting before retrying Sundial")
+                end
+                return
+            end
+            sundialUsedThisDay=false
+            if auroraIsActive() then
+                autoTotemStatus:SetText("Auto Totem: Aurora Borealis is active; waiting for it to end")
+                return
+            end
+            if auroraCount<=0 then
+                autoTotemStatus:SetText("Auto Totem: no Aurora Totem available; waiting for inventory/purchase")
+                return
+            end
+            if auroraUsedThisNight then
+                autoTotemStatus:SetText("Auto Totem: Aurora already used this night; waiting for Day")
+                return
+            end
+            if os.clock()-lastAuroraAttempt>=12 then
+                lastAuroraAttempt=os.clock()
+                autoTotemStatus:SetText("Auto Totem: Night detected; activating Aurora Totem")
+                local used,useReason=activateTotem("Aurora Totem")
+                if used then
+                    auroraUsedThisNight=true
+                    autoTotemStatus:SetText("Auto Totem: Aurora Totem activated")
+                else
+                    autoTotemStatus:SetText("Auto Totem: Aurora retry — "..tostring(useReason))
+                end
+            end
+        end)
+        if not ok then
+            autoTotemStatus:SetText("Auto Totem: retrying after error")
+            if os.clock()-lastErrorAt>20 then lastErrorAt=os.clock() warn("[SN] Auto Totem retrying: "..tostring(err)) end
+        end
+        for _=1,12 do if not (active() and alive()) then break end task.wait(0.25) end
+    end
+    autoTotemStatus:SetText("Auto Totem: OFF")
+end})
+
+totemShopCard:CreateParagraph({Title="Purchase Confirmation",Content="Uses the game's purchase prompt, enters the selected quantity, and verifies the cash/inventory change. Automatic Aurora purchases use the Vertigo seller and restore your saved character position afterward."})
 getgenv().SNHubBuyTotem=function(name,amount)
     chosenTotem=name
     totemAmount=math.clamp(math.floor(tonumber(amount) or 1),1,100)
-    return withPurchase(buyTotem)
+    return withPurchase(function() return buyTotem(name,totemAmount) end)
 end
 totemDetails()
 end)();
@@ -8425,7 +8661,7 @@ local function findKaitoSeller()
 end
 local function teleportNearSpearSeller(model)
     if purchaseBusy or manualTravelBusy or activityLock then return false,"tunggu aktivitas/transaksi selesai" end
-    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoEnchant"}) do
+    for _,flagName in ipairs({"AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoAuroraTotem","AutoEnchant"}) do
         local handle=SN.Flags[flagName]
         if handle and handle:Get() then handle:Set(false) end
     end
@@ -9748,7 +9984,6 @@ local moduleOk,moduleErr=pcall(function()
             local name=string.lower(tostring(tr.Name or ""))
             local isRodTrack=knownIds[animId]
                 or name:find("sn_rod",1,true)
-                or name=="idle"
                 or name:find("casthold",1,true)
                 or name:find("throw",1,true)
                 or name:find("waiting",1,true)
@@ -9758,32 +9993,39 @@ local moduleOk,moduleErr=pcall(function()
     end
 
     local function clearRodVisuals(tool)
-        stopRodAnimationTracks(tool)
+        local ownsAnimation=tool and (S.visualCleanups.animationTool==tool or tool.Parent==player.Character)
+        if ownsAnimation then
+            stopRodAnimationTracks(tool)
+        end
         if S.visualCleanups.rodAcc then
             for _,inst in ipairs(S.visualCleanups.rodAcc) do pcall(function() inst:Destroy() end) end
             S.visualCleanups.rodAcc=nil
         end
-        if S.visualCleanups.idleTrack then
-            pcall(function() S.visualCleanups.idleTrack:Stop() S.visualCleanups.idleTrack:Destroy() end)
-            S.visualCleanups.idleTrack=nil
-        end
-        if S.visualCleanups.walkTrack then
-            pcall(function() S.visualCleanups.walkTrack:Stop() S.visualCleanups.walkTrack:Destroy() end)
-            S.visualCleanups.walkTrack=nil
-        end
-        if S.visualCleanups.movementAnimConn then
-            pcall(function() S.visualCleanups.movementAnimConn:Disconnect() end)
-            S.visualCleanups.movementAnimConn=nil
-        end
-        if S.visualCleanups.loopSound then
-            pcall(function() S.visualCleanups.loopSound:Stop() S.visualCleanups.loopSound:Destroy() end)
-            S.visualCleanups.loopSound=nil
+        if ownsAnimation then
+            if S.visualCleanups.idleTrack then
+                pcall(function() S.visualCleanups.idleTrack:Stop() S.visualCleanups.idleTrack:Destroy() end)
+                S.visualCleanups.idleTrack=nil
+            end
+            if S.visualCleanups.walkTrack then
+                pcall(function() S.visualCleanups.walkTrack:Stop() S.visualCleanups.walkTrack:Destroy() end)
+                S.visualCleanups.walkTrack=nil
+            end
+            if S.visualCleanups.movementAnimConn then
+                pcall(function() S.visualCleanups.movementAnimConn:Disconnect() end)
+                S.visualCleanups.movementAnimConn=nil
+            end
+            if S.visualCleanups.loopSound then
+                pcall(function() S.visualCleanups.loopSound:Stop() S.visualCleanups.loopSound:Destroy() end)
+                S.visualCleanups.loopSound=nil
+            end
+            if S.visualCleanups.animationTool==tool then S.visualCleanups.animationTool=nil end
         end
         if tool and tool.Parent then
-            local oldVis=tool:FindFirstChild("SN_VisualSkinModel")
-            if oldVis then oldVis:Destroy() end
-            local oldVfx=tool:FindFirstChild("SN_VisualSkinVfx")
-            if oldVfx then oldVfx:Destroy() end
+            for _,oldVis in ipairs(tool:GetChildren()) do
+                if oldVis.Name=="SN_VisualSkinModel" or oldVis.Name=="SN_VisualSkinVfx" then
+                    oldVis:Destroy()
+                end
+            end
             setOriginalRodVisualsVisible(tool,true)
             local det=tool:FindFirstChild("Details")
             if det then
@@ -9809,6 +10051,7 @@ local moduleOk,moduleErr=pcall(function()
                     elseif c:IsA("Animation") and c:GetAttribute("SN_OrigAnimId")~=nil then
                         c.AnimationId=c:GetAttribute("SN_OrigAnimId")
                         c:SetAttribute("SN_OrigAnimId",nil)
+                        c:SetAttribute("SN_SkinAuthoredAnim",nil)
                     elseif c:IsA("Sound") and c:GetAttribute("SN_OrigSoundId")~=nil then
                         c.SoundId=c:GetAttribute("SN_OrigSoundId")
                         c:SetAttribute("SN_OrigSoundId",nil)
@@ -9820,18 +10063,89 @@ local moduleOk,moduleErr=pcall(function()
     end
 
     local function applySkinModelToPart(targetModel,targetHandle,skinName,copyAnimsAndSounds,meta)
+        local applyToken=(tonumber(targetModel:GetAttribute("SN_SkinApplyToken")) or 0)+1
+        targetModel:SetAttribute("SN_SkinApplyToken",applyToken)
         local okClone,skinContainer=pcall(function() return AssetsMod.getCloneAsync("skin",skinName) end)
         if not (okClone and skinContainer) then return false,"aset skin "..skinName.." gagal dimuat" end
+        if not targetModel.Parent or targetModel:GetAttribute("SN_SkinApplyToken")~=applyToken then
+            skinContainer:Destroy()
+            return false,"penerapan skin digantikan proses terbaru"
+        end
         local skinModel=skinContainer:FindFirstChild("Skin")
         local vfxFolder=skinContainer:FindFirstChild("Vfx")
         if not skinModel then skinContainer:Destroy() return false,"model Skin tidak ditemukan" end
+        local skinHandle=skinModel:FindFirstChild("handle") or skinModel:FindFirstChild("Handle") or skinModel.PrimaryPart
+        if not (skinHandle and skinHandle:IsA("BasePart") and targetHandle and targetHandle:IsA("BasePart")) then
+            skinContainer:Destroy()
+            return false,"handle skin atau rod tidak ditemukan"
+        end
+        if not skinModel.PrimaryPart then skinModel.PrimaryPart=skinHandle end
+
+        -- Rod and skin templates are streamed at unrelated world positions, so
+        -- their world translations are not mount offsets. Keep the skin's own
+        -- pivot-to-handle transform and its authored rotation relative to the
+        -- matching source rod; use the live rod handle as the mount position.
+        local targetRodName=type(meta)=="table" and meta.TargetRod
+        local sourceRodContainer=nil
+        local sourceHandle=nil
+        local sourceRodLookupAttempted=false
+        -- Skins marked for every rod still keep their own handle orientation;
+        -- when a source rod is known below, convert it into that rod's local pose.
+        local alignmentOffset=skinHandle.CFrame.Rotation
+        if targetRodName and targetRodName~="" and targetRodName~="All" then
+            sourceRodLookupAttempted=true
+            local okR,rodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
+            if okR and rodContainer then
+                sourceRodContainer=rodContainer
+                local rodModel=rodContainer:FindFirstChild(targetRodName) or rodContainer:FindFirstChildWhichIsA("Model")
+                sourceHandle=rodModel and (rodModel:FindFirstChild("handle") or rodModel:FindFirstChild("Handle") or rodModel.PrimaryPart)
+                if sourceHandle and sourceHandle:IsA("BasePart") then
+                    alignmentOffset=sourceHandle.CFrame.Rotation:ToObjectSpace(skinHandle.CFrame.Rotation)
+                else
+                    -- Keep the skin usable when its source rod template is not streamed.
+                    sourceRodContainer:Destroy()
+                    sourceRodContainer=nil
+                    sourceHandle=nil
+                end
+            end
+        end
+
+        local pivotFromHandle=skinHandle.CFrame:ToObjectSpace(skinModel:GetPivot())
+        local function findRootAttachment(part)
+            if not part then return nil end
+            return part:FindFirstChild("root",true) or part:FindFirstChild("Root",true)
+        end
+        local skinRootAttachment=findRootAttachment(skinHandle)
+        local targetRootAttachment=findRootAttachment(targetHandle)
+        local sourceRootAttachment=findRootAttachment(sourceHandle)
+        local skinRootFromHandle=skinRootAttachment and skinHandle.CFrame:ToObjectSpace(skinRootAttachment.WorldCFrame)
+        local targetRootFromHandle=targetRootAttachment and targetHandle.CFrame:ToObjectSpace(targetRootAttachment.WorldCFrame)
+        local sourceRootFromHandle=sourceRootAttachment and sourceHandle.CFrame:ToObjectSpace(sourceRootAttachment.WorldCFrame)
+        -- Held-tool visuals use the complete authored skin-root rotation. This
+        -- keeps X/Y/Z from the skin together, so every character/tool animation
+        -- carries the skin with its own orientation instead of mixing in the
+        -- base rod's mount angles. The back visual keeps its already-correct
+        -- mount position and X/Y, with the skin-authored Z correction.
+        local desiredSkinHandleFrame
+        local mountRootFromHandle=targetRootFromHandle or sourceRootFromHandle or CFrame.new()
+        local skinPoseRotation=skinRootFromHandle and skinRootFromHandle.Rotation or alignmentOffset
+        local desiredRootRotation
+        if copyAnimsAndSounds then
+            desiredRootRotation=skinPoseRotation
+        else
+            local mountX,mountY=mountRootFromHandle:ToOrientation()
+            local _,_,skinZ=skinPoseRotation:ToOrientation()
+            desiredRootRotation=CFrame.Angles(mountX,mountY,skinZ)
+        end
+        local desiredHandleRotation=targetHandle.CFrame.Rotation*desiredRootRotation*skinPoseRotation:Inverse()
+        desiredSkinHandleFrame=CFrame.new(targetHandle.Position)*desiredHandleRotation
+        local desiredPivotFrame=desiredSkinHandleFrame*pivotFromHandle
+        local rootOffset=targetHandle.CFrame:ToObjectSpace(desiredSkinHandleFrame)
 
         -- Hide every original rod part, including both Detail and Details containers.
         setOriginalRodVisualsVisible(targetModel,false)
 
         -- Mount cloned 3D Skin model preserving all internal Welds/ManualWelds/Motor6Ds
-        local skinHandle=skinModel:FindFirstChild("handle") or skinModel:FindFirstChild("Handle") or skinModel.PrimaryPart
-        if skinHandle and not skinModel.PrimaryPart then skinModel.PrimaryPart=skinHandle end
         skinModel.Name="SN_VisualSkinModel"
         for _,d in ipairs(skinModel:GetDescendants()) do
             if d:IsA("BasePart") then
@@ -9853,16 +10167,39 @@ local moduleOk,moduleErr=pcall(function()
             end
         end
         if skinHandle and skinHandle:IsA("BasePart") then
-            skinModel:PivotTo(targetHandle.CFrame)
+            skinModel:PivotTo(desiredPivotFrame)
             local wc=mobileSupport.instanceNew("Weld")
             wc.Name="SN_SkinRootWeld"
             wc.Part0=targetHandle
             wc.Part1=skinHandle
-            wc.C0=CFrame.new()
+            wc.C0=rootOffset
             wc.C1=CFrame.new()
             wc.Parent=skinHandle
+            local jointLinks={}
+            for _,joint in ipairs(skinModel:GetDescendants()) do
+                if joint:IsA("JointInstance") and joint.Part0 and joint.Part1 then
+                    table.insert(jointLinks,{joint.Part0,joint.Part1})
+                elseif joint:IsA("WeldConstraint") and joint.Part0 and joint.Part1 then
+                    table.insert(jointLinks,{joint.Part0,joint.Part1})
+                end
+            end
+            local connectedParts={[skinHandle]=true}
+            local changed=true
+            while changed do
+                changed=false
+                for _,link in ipairs(jointLinks) do
+                    local part0,part1=link[1],link[2]
+                    if connectedParts[part0] and not connectedParts[part1] then
+                        connectedParts[part1]=true
+                        changed=true
+                    elseif connectedParts[part1] and not connectedParts[part0] then
+                        connectedParts[part0]=true
+                        changed=true
+                    end
+                end
+            end
             for _,d in ipairs(skinModel:GetDescendants()) do
-                if d:IsA("BasePart") and d~=skinHandle and not d:FindFirstChildWhichIsA("JointInstance") and not d:FindFirstChildWhichIsA("WeldConstraint") then
+                if d:IsA("BasePart") and d~=skinHandle and not connectedParts[d] then
                     local extraWc=mobileSupport.instanceNew("WeldConstraint")
                     extraWc.Part0=skinHandle
                     extraWc.Part1=d
@@ -9902,17 +10239,27 @@ local moduleOk,moduleErr=pcall(function()
             end
 
             if copyAnimsAndSounds then
-                local function copyFromHandle(srcHandle)
+                local function copyFromHandle(srcHandle,skinAuthored)
                     if not srcHandle then return end
                     for _,ch in ipairs(srcHandle:GetChildren()) do
                         if ch:IsA("Animation") then
-                            local existing=targetHandle:FindFirstChild(ch.Name)
+                            local targetName=ch.Name
+                            local lowerName=string.lower(targetName)
+                            if lowerName=="idle" or lowerName=="walk" then targetName=lowerName end
+                            local existing=targetHandle:FindFirstChild(targetName)
                             if existing and existing:IsA("Animation") then
-                                if existing:GetAttribute("SN_OrigAnimId")==nil then existing:SetAttribute("SN_OrigAnimId",existing.AnimationId) end
-                                existing.AnimationId=ch.AnimationId
+                                -- Rod fallback assets must never replace an animation
+                                -- authored by the selected skin (idle/walk pose included).
+                                if skinAuthored or not existing:GetAttribute("SN_SkinAuthoredAnim") then
+                                    if existing:GetAttribute("SN_OrigAnimId")==nil then existing:SetAttribute("SN_OrigAnimId",existing.AnimationId) end
+                                    existing.AnimationId=ch.AnimationId
+                                    if skinAuthored then existing:SetAttribute("SN_SkinAuthoredAnim",true) end
+                                end
                             else
                                 local c=ch:Clone()
+                                c.Name=targetName
                                 c:SetAttribute("SN_SkinVfx",true)
+                                if skinAuthored then c:SetAttribute("SN_SkinAuthoredAnim",true) end
                                 c.Parent=targetHandle
                             end
                         elseif ch:IsA("Sound") then
@@ -9943,22 +10290,39 @@ local moduleOk,moduleErr=pcall(function()
                         end
                     end
                 end
-                copyFromHandle(skinHandle)
+                copyFromHandle(skinHandle,true)
                 -- Fallback: if skin inherits animations/sounds/aura VFX from TargetRod, copy those too!
-                local targetRodName=type(meta)=="table" and meta.TargetRod
                 if targetRodName and targetRodName~="" and targetRodName~="All" then
                     local hasAnim=skinHandle:FindFirstChildWhichIsA("Animation")~=nil
                     local hasSnd=skinHandle:FindFirstChildWhichIsA("Sound")~=nil
                     if not hasAnim or not hasSnd or not hasRodAura then
-                        local okR,rodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
-                        if okR and rodContainer then
+                        local rodContainer=sourceRodContainer
+                        local destroyRodContainer=false
+                        if not rodContainer and not sourceRodLookupAttempted then
+                            local okR,newRodContainer=pcall(function() return AssetsMod.getCloneAsync("rod",targetRodName) end)
+                            if okR and newRodContainer then
+                                rodContainer=newRodContainer
+                                destroyRodContainer=true
+                            end
+                        end
+                        if rodContainer then
                             local rodModel=rodContainer:FindFirstChild(targetRodName) or rodContainer:FindFirstChildWhichIsA("Model")
                             local rHandle=rodModel and (rodModel:FindFirstChild("handle") or rodModel:FindFirstChild("Handle") or rodModel.PrimaryPart)
-                            if rHandle then copyFromHandle(rHandle) end
-                            rodContainer:Destroy()
+                            if rHandle then copyFromHandle(rHandle,false) end
+                            if destroyRodContainer then rodContainer:Destroy() end
                         end
                     end
                 end
+            end
+        end
+        if sourceRodContainer then sourceRodContainer:Destroy() sourceRodContainer=nil end
+        if not targetModel.Parent or targetModel:GetAttribute("SN_SkinApplyToken")~=applyToken then
+            skinContainer:Destroy()
+            return false,"penerapan skin digantikan proses terbaru"
+        end
+        for _,oldSkinPart in ipairs(targetModel:GetChildren()) do
+            if oldSkinPart~=skinModel and (oldSkinPart.Name=="SN_VisualSkinModel" or oldSkinPart.Name=="SN_VisualSkinVfx") then
+                oldSkinPart:Destroy()
             end
         end
         skinModel.Parent=targetModel
@@ -10039,8 +10403,11 @@ local moduleOk,moduleErr=pcall(function()
         local isEq=equippedTool and equippedTool:FindFirstChild("values")~=nil
         local rbm=char and char:FindFirstChild("RodBodyModel")
         if rbm then
-            local oldVis=rbm:FindFirstChild("SN_VisualSkinModel")
-            if oldVis then oldVis:Destroy() end
+            for _,oldVis in ipairs(rbm:GetChildren()) do
+                if oldVis.Name=="SN_VisualSkinModel" or oldVis.Name=="SN_VisualSkinVfx" then
+                    oldVis:Destroy()
+                end
+            end
             local det=rbm:FindFirstChild("Details")
             local h=rbm:FindFirstChild("handle") or rbm:FindFirstChild("Handle") or rbm.PrimaryPart
             -- IMPORTANT: Never show RodBodyModel skin while rod is equipped in hand (prevents 2-rod bug!)
@@ -10089,6 +10456,7 @@ local moduleOk,moduleErr=pcall(function()
             task.delay(0.35,function() S.applying=false end)
         end
         if tool.Parent==char then
+            S.visualCleanups.animationTool=tool
             local idleAnim=realHandle:FindFirstChild("idle")
             local walkAnim=realHandle:FindFirstChild("walk",true) or realHandle:FindFirstChild("Walk",true)
             local animator=h and h:FindFirstChildOfClass("Animator")
@@ -10320,11 +10688,14 @@ local moduleOk,moduleErr=pcall(function()
         table.insert(S.conns,char.ChildRemoved:Connect(function(ch)
             if not alive() or not S.active then return end
             if ch:IsA("Tool") and ch:FindFirstChild("values") then
-                stopRodAnimationTracks(ch)
-                if S.visualCleanups.idleTrack then pcall(function() S.visualCleanups.idleTrack:Stop() S.visualCleanups.idleTrack:Destroy() end) S.visualCleanups.idleTrack=nil end
-                if S.visualCleanups.walkTrack then pcall(function() S.visualCleanups.walkTrack:Stop() S.visualCleanups.walkTrack:Destroy() end) S.visualCleanups.walkTrack=nil end
-                if S.visualCleanups.movementAnimConn then pcall(function() S.visualCleanups.movementAnimConn:Disconnect() end) S.visualCleanups.movementAnimConn=nil end
-                if S.visualCleanups.loopSound then pcall(function() S.visualCleanups.loopSound:Stop() S.visualCleanups.loopSound:Destroy() end) S.visualCleanups.loopSound=nil end
+                if S.visualCleanups.animationTool==ch or S.visualCleanups.animationTool==nil then
+                    stopRodAnimationTracks(ch)
+                    if S.visualCleanups.idleTrack then pcall(function() S.visualCleanups.idleTrack:Stop() S.visualCleanups.idleTrack:Destroy() end) S.visualCleanups.idleTrack=nil end
+                    if S.visualCleanups.walkTrack then pcall(function() S.visualCleanups.walkTrack:Stop() S.visualCleanups.walkTrack:Destroy() end) S.visualCleanups.walkTrack=nil end
+                    if S.visualCleanups.movementAnimConn then pcall(function() S.visualCleanups.movementAnimConn:Disconnect() end) S.visualCleanups.movementAnimConn=nil end
+                    if S.visualCleanups.loopSound then pcall(function() S.visualCleanups.loopSound:Stop() S.visualCleanups.loopSound:Destroy() end) S.visualCleanups.loopSound=nil end
+                    if S.visualCleanups.animationTool==ch then S.visualCleanups.animationTool=nil end
+                end
                 local saved=S.savedRodSkins[ch.Name]
                 if saved and saved~="" and saved~="Default" then
                     task.delay(0.15,function() applyVisualBackRod(ch.Name,saved) end)
@@ -10813,13 +11184,13 @@ infoTab:CreateButton({Name="What's New / Changelogs",Callback=function()
     })
 end})
 infoTab:CreateButton({Name="Refresh Stats",Callback=refreshStats})
-infoTab:CreateButton({Name="Hentikan Semua Otomatis",Callback=function()
-    for _,flag in ipairs({"AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
+infoTab:CreateButton({Name="Stop All Automation",Callback=function()
+    for _,flag in ipairs({"AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoAuroraTotem","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","InstantShake","ReelBooster","AutoSell","AutoEnchant","OxygenGuard","ColdGuard","AutoSurvivalGear","OaklingGuard","FishContactGuard"}) do
         local handle=SN.Flags[flag]
         if handle and handle:Get() then handle:Set(false) end
     end
     stopBoat()
-    setStatus("semua otomatis berhenti")
+    setStatus("All automation stopped")
 end})
 infoTab:CreateParagraph({Title="Kontrol",Content="RightShift untuk tampil/sembunyi menu. Tutup menu untuk menghentikan toggle."})
 settingsTab:CreateParagraph({Title="Pengaturan Hub",Content="Simpan semua toggle, slider, dropdown, input, warna, dan keybind ke config lokal. Pilih config lalu gunakan Set Selected as Auto-Load agar otomatis dimuat saat hub dijalankan lagi."})
@@ -10838,7 +11209,7 @@ sessionCatchStart=caughtCount()
 getgenv().SNHubFlags=SN.Flags
 getgenv().SNHubWindow=Window
 getgenv().SNHubStop=function()
-    for _,name in ipairs({"AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright"}) do
+    for _,name in ipairs({"AutoSantaQuestline","AutoPeppermint","AutoEvent","AutoGetRod","AutoFishing","AutoSpear","AutoAuroraTotem","AutoOrnamentRush","AutoAppraise","AutoOpenBaitCrate","AutoSell","AutoEnchant","OxygenGuard","ColdGuard","AutoSurvivalGear","InstantShake","ReelBooster","OaklingGuard","FishContactGuard","Fullbright"}) do
         local flag=SN.Flags[name]
         if flag and flag:Get() then flag:Set(false) end
     end
