@@ -8834,10 +8834,10 @@ if not moduleOk then
     mobileSupport.markInitStatus("Spear", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Spear: "..tostring(moduleErr))
 end
-end
+end)();
 
 
-do
+(function()
 local fishCatalog=library and library.fish or {}
 local fishQuery=""
 local fishFound
@@ -8983,9 +8983,9 @@ end})
         if alive() and SN.Flags.AutoBestiary then SN.Flags.AutoBestiary:Set(false,true) end
     end})
     end
-end
+end)();
 
-do
+(function()
 local relicNames={"Enchant Relic"}
 if library and library.fish then
     for name,data in pairs(library.fish) do
@@ -9087,10 +9087,10 @@ enchantTab:CreateToggle({Name="Auto Enchant Rod",Default=false,Flag="AutoEnchant
     end
 end})
 enchantTab:CreateParagraph({Title="Relic & fish",Content="Relic dipakai untuk enchant rod di altar. Data game tidak memiliki aksi enchant fish di altar; fish dapat di-appraise melalui mekanik lain. Auto-buy Luck/Enchanted Relic di Merlin belum diaktifkan karena sesi live tidak menemukan remote/dealer Merlin yang bisa diverifikasi; tombol teleport hanya menuju Merlin's Hut."})
-end
+end)();
 
 local stopBoat
-do
+(function()
 local moduleOk,moduleErr=pcall(function()
 local eventKeywords={"kraken","scylla","megalodon","orca","whale","moby","leviathan","serpent","shark","turkey"}
 local dynamicEventNames={}
@@ -9598,7 +9598,7 @@ if not moduleOk then
     mobileSupport.markInitStatus("Events", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Events: "..tostring(moduleErr))
 end
-end
+end)();
 
 
 -- =====================================================
@@ -9606,7 +9606,7 @@ end
 -- 100% Real Visual Engine using ReplicatedStorage.shared.utils.assets!
 -- Unlocks & visually equips ALL 762 Rod Skins, 49 Halos, 478 Bobbers, 167 Lanterns!
 -- =====================================================
-do
+(function()
 local moduleOk,moduleErr=pcall(function()
     local rodSkinSec=mobileSupport.tabs.Fun:CreateSection("Rod Skin Changer Overhaul",1)
     local otherSkinSec=mobileSupport.tabs.Fun:CreateSection("Other Skin Changer (Halos, Bobbers, Lanterns)",2)
@@ -10802,8 +10802,9 @@ if not moduleOk then
     mobileSupport.markInitStatus("Fun", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Fun: "..tostring(moduleErr))
 end
-end
+end)();
 
+(function()
 infoTab:CreateButton({Name="What's New / Changelogs",Callback=function()
     SN:Notify({
         Title="Zlaix Hub — What's New!",
