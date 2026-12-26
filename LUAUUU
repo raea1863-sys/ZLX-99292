@@ -8335,9 +8335,9 @@ if not moduleOk then
     mobileSupport.markInitStatus("Visuals", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Visuals: "..tostring(moduleErr))
 end
-end)()
+end)();
 
-do
+(function()
 local moduleOk,moduleErr=pcall(function()
 local stabController,spearHandler,spearCatalog
 local spearLoadIssues={}
@@ -10860,3 +10860,4 @@ task.spawn(function()
 end)
 Window:SelectTab("Christmas")
 Window:LoadConfig()
+end)()
