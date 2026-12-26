@@ -7323,6 +7323,7 @@ questTab:CreateToggle({Name="Auto Get Rod + Quest Didukung",Default=false,Flag="
 end})
 questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."})
 
+(function()
 local masteryLibrary
 pcall(function() masteryLibrary=mobileSupport.requireIsolated(RS.shared.modules.library.rods.mastery) end)
 local masteryData=masteryLibrary and masteryLibrary.Mastery or {}
@@ -7634,6 +7635,7 @@ masteryCard:CreateToggle({Name="Auto Mastery Semua Misi",Default=false,Flag="Aut
     if finalMessage then masteryStatus:SetText(finalMessage) elseif errors==0 then masteryStatus:SetText("Mastery: OFF") end
 end})
 masteryCard:CreateParagraph({Title="Auto Mission & Inventory",Content="Check Misi menampilkan semua quest berurutan, progress server, target rarity/mutation dan jumlah ikan yang ada di tas. Auto Mastery membaca target fish, memilih rod wajib, mencari radar atau zona dari katalog ikan, lalu memakai Snap Fish supaya tangkapan yang tidak cocok digagalkan. Quest custom, bait/enchant khusus dan puzzle berhenti dengan alasan yang terlihat; reward hanya diklaim setelah status quest selesai."})
+end)()
 
 do
 local itemCatalog=library and library.items or {}
