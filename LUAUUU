@@ -7635,9 +7635,9 @@ masteryCard:CreateToggle({Name="Auto Mastery Semua Misi",Default=false,Flag="Aut
     if finalMessage then masteryStatus:SetText(finalMessage) elseif errors==0 then masteryStatus:SetText("Mastery: OFF") end
 end})
 masteryCard:CreateParagraph({Title="Auto Mission & Inventory",Content="Check Misi menampilkan semua quest berurutan, progress server, target rarity/mutation dan jumlah ikan yang ada di tas. Auto Mastery membaca target fish, memilih rod wajib, mencari radar atau zona dari katalog ikan, lalu memakai Snap Fish supaya tangkapan yang tidak cocok digagalkan. Quest custom, bait/enchant khusus dan puzzle berhenti dengan alasan yang terlihat; reward hanya diklaim setelah status quest selesai."})
-end)()
+end)();
 
-do
+(function()
 local itemCatalog=library and library.items or {}
 local totemNames={}
 for name in pairs(itemCatalog) do
@@ -7726,9 +7726,9 @@ getgenv().SNHubBuyTotem=function(name,amount)
     return withPurchase(buyTotem)
 end
 totemDetails()
-end
+end)();
 
-do
+(function()
 local resourceController,accessoryData,dataController
 pcall(function()
     resourceController=mobileSupport.requireIsolated(RS.client.legacyControllers.EnvironmentResourceController)
@@ -8011,10 +8011,10 @@ task.spawn(function()
         task.wait((oxygenGuard or coldGuard or autoSurvivalGear) and 0.25 or 1)
     end
 end)
-end
+end)();
 
 -- Reversible visual overrides and protection against known creature mechanics.
-do
+(function()
 local moduleOk,moduleErr=pcall(function()
     local Lighting=game:GetService("Lighting")
     local brightOn=false
@@ -8335,7 +8335,7 @@ if not moduleOk then
     mobileSupport.markInitStatus("Visuals", "Pemuatan gagal: "..tostring(moduleErr))
     warn("[SN] Modul Visuals: "..tostring(moduleErr))
 end
-end
+end)()
 
 do
 local moduleOk,moduleErr=pcall(function()
