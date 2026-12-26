@@ -651,6 +651,7 @@ local SN = (function()
 			Size = UDim2.new(0, 0, 0, 24),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundColor3 = Color3.fromRGB(10, 11, 13),
+			Visible = false,
 			GroupTransparency = 1,
 			ZIndex = 95,
 		}, sg)
@@ -667,7 +668,6 @@ local SN = (function()
 			TextColor3 = Color3.fromRGB(190, 198, 212),
 			Text = "Fischmas · Quest Guide · Inventory",
 		}, eventWrap)
-		tw(eventWrap, 0.46, { GroupTransparency = 0 }, Enum.EasingStyle.Quint)
 
 		-- =====================================================
 		-- MAIN OBSIDIAN 2-COLUMN WINDOW (TRUE ROUNDED CORNERS + FADE-IN!)
@@ -6000,9 +6000,6 @@ return function(D,Model)
         end
         catalogStat:Set(total) doneStat:Set(done)
         pepperStat:Set(tonumber(valueOf(readPath("LocalCurrencies.Peppermints"))) or 0)
-        if Window.SetEventTimersText then
-            Window:SetEventTimersText("Fischmas · "..ready.." quest siap · Advent "..tostring(calendar and calendar.GetDay(player) or "-").." · Peppermints "..tostring(pepperStat:Get()))
-        end
         overviewInfo:SetContent(total.." quest · "..ready.." siap diserahkan\nAuto Guide hanya membaca progres dan memilih tahap selanjutnya. Selesaikan objektif melalui mekanik game.")
         local q=selectedId and catalog[selectedId]
         if q then
