@@ -433,11 +433,10 @@ local SN = (function()
 		local function attachSmoothScroll(sf, stepPx, isVisFn)
 			local state = { target = 0, active = false, hovered = false }
 			smoothTargets[sf] = state
-			-- Let Roblox handle touch gestures on phones/tablets. The old custom
-			-- drag path disabled native scrolling and depended on InputChanged
-			-- bubbling from child controls, which Delta Android does not guarantee.
+			-- Let Roblox handle touch gestures natively on phones/tablets (Delta/mobile).
 			local nativeTouchScroll = UserInputService.TouchEnabled
 			sf.ScrollingEnabled = nativeTouchScroll
+			pcall(function() sf.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable end)
 			sf.MouseEnter:Connect(function() state.hovered = true end)
 			sf.MouseLeave:Connect(function() state.hovered = false end)
 			local touchActive = false
@@ -459,7 +458,7 @@ local SN = (function()
 					touchActive = true
 					touchStartY = inp.Position.Y
 					touchBaseY = state.target
-				elseif inp.UserInputType == Enum.UserInputType.MouseButton1 then
+				elseif not nativeTouchScroll and inp.UserInputType == Enum.UserInputType.MouseButton1 then
 					local rightEdge = sf.AbsolutePosition.X + sf.AbsoluteWindowSize.X
 					local m = UserInputService:GetMouseLocation()
 					if m.X >= rightEdge - 10 and m.X <= rightEdge + 2 then
@@ -481,7 +480,7 @@ local SN = (function()
 							ensureSmoothLoop()
 						end
 					end
-				elseif barDrag and inp.UserInputType == Enum.UserInputType.MouseMovement then
+				elseif not nativeTouchScroll and barDrag and inp.UserInputType == Enum.UserInputType.MouseMovement then
 					updateFromBarY(UserInputService:GetMouseLocation().Y)
 				elseif not nativeTouchScroll and touchActive and inp.UserInputType == Enum.UserInputType.Touch then
 					local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
@@ -499,6 +498,8 @@ local SN = (function()
 				end
 			end))
 			return function()
+				-- Never override Roblox's native touch scroller on mobile/Delta during layout updates
+				if nativeTouchScroll then return end
 				local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
 				if state.target > maxY then
 					state.target = maxY
@@ -878,39 +879,73 @@ local SN = (function()
 		}, main)
 
 		-- Left Sidebar (186px, FULLY TRANSPARENT so bottom-left corner stays 100% rounded!)
+		local function getMainScale()
+			local sc = mainScale and mainScale.Scale or deviceScale or 1
+			if type(sc) ~= "number" or sc < 0.1 then sc = deviceScale or 1 end
+			return math.max(0.1, sc)
+		end
 		local sideScroll = mk("ScrollingFrame", {
 			Name = "Sidebar",
 			Size = UDim2.new(0, 186, 1, 0),
 			Active = true,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			ScrollBarThickness = UserInputService.TouchEnabled and 6 or 3,
+			ScrollBarThickness = UserInputService.TouchEnabled and 8 or 3,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 			ScrollBarImageColor3 = Color3.fromRGB(64, 68, 82),
-			ScrollBarImageTransparency = 0.35,
+			ScrollBarImageTransparency = 0.25,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			AutomaticCanvasSize = Enum.AutomaticSize.None,
 		}, body)
-		addPad(sideScroll, 10, 14, 10, 10)
+		addPad(sideScroll, 10, 18, 10, 10)
 		local sideLay = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sideScroll)
 		local clampSideScroll = attachSmoothScroll(sideScroll, 62, function() return isWinOpen end)
 		local function syncSideCanvas()
 			if not sideScroll.Parent then return end
-			local contentBottom = sideLay.AbsoluteContentSize.Y
-			local scrollY = sideScroll.CanvasPosition.Y
+			-- CRITICAL FIX FOR MOBILE / DELTA: AbsoluteContentSize & AbsoluteSize are multiplied by mainScale.Scale!
+			-- Dividing by getMainScale() converts back to exact unscaled local pixels so CanvasSize is NEVER double-shrunk!
+			local sc = getMainScale()
+			local contentBottom = sideLay.AbsoluteContentSize.Y / sc
+			-- Direct structural sum immune to UIScale tweens, hidden frames, or delayed AutomaticSize!
+			local directSum = 28
+			local groupCount = 0
 			for _, child in ipairs(sideScroll:GetChildren()) do
 				if child:IsA("GuiObject") and child.Visible then
-					local bottom = child.AbsolutePosition.Y - sideScroll.AbsolutePosition.Y + scrollY + child.AbsoluteSize.Y
-					contentBottom = math.max(contentBottom, bottom)
+					groupCount = groupCount + 1
+					local chH = child.AbsoluteSize.Y / sc
+					local estH = 26
+					for _, sub in ipairs(child:GetChildren()) do
+						if sub:IsA("GuiObject") and sub.Visible and sub.Name == "ListBox" then
+							local subLay = sub:FindFirstChildOfClass("UIListLayout")
+							local subH = subLay and (subLay.AbsoluteContentSize.Y / sc) or 0
+							local btnCount = 0
+							for _, b in ipairs(sub:GetChildren()) do
+								if b:IsA("GuiButton") and b.Visible then btnCount = btnCount + 1 end
+							end
+							estH = estH + math.max(subH, btnCount * 39 + 6)
+						end
+					end
+					directSum = directSum + math.max(chH, estH) + 6
 				end
 			end
-			local tail = UserInputService.TouchEnabled and 80 or 56
-			local required = math.max(sideScroll.AbsoluteWindowSize.Y, math.ceil(contentBottom + tail))
+			contentBottom = math.max(contentBottom, directSum)
+			local winHLocal = sideScroll.AbsoluteWindowSize.Y / sc
+			local tail = UserInputService.TouchEnabled and 140 or 64
+			local required = math.max(math.ceil(winHLocal), math.ceil(contentBottom + tail))
 			sideScroll.CanvasSize = UDim2.new(0, 0, 0, required)
 			task.defer(clampSideScroll)
 		end
 		sideLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncSideCanvas)
 		sideScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncSideCanvas)
+		sideScroll:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(syncSideCanvas)
+		sideScroll.ChildAdded:Connect(function() task.defer(syncSideCanvas) end)
+		mainScale:GetPropertyChangedSignal("Scale"):Connect(function()
+			task.defer(syncSideCanvas)
+			for _, t in ipairs(allTabs) do
+				if t.syncCanvas then task.defer(t.syncCanvas) end
+			end
+		end)
 		task.defer(syncSideCanvas)
 
 		local sideDiv = mk("Frame", {
@@ -1039,6 +1074,12 @@ local SN = (function()
 				main.Position = UDim2.new(mainBasePos.X.Scale, mainBasePos.X.Offset, mainBasePos.Y.Scale, mainBasePos.Y.Offset + 12)
 				tw(main, 0.28, { GroupTransparency = 0, Position = mainBasePos }, Enum.EasingStyle.Quint)
 				tw(mainScale, 0.34, { Scale = targetSc }, Enum.EasingStyle.Back)
+				task.delay(0.38, function()
+					if isWinOpen and main and main.Parent then
+						syncSideCanvas()
+						if activeTab and activeTab.syncCanvas then activeTab.syncCanvas() end
+					end
+				end)
 			else
 				local hidePos = UDim2.new(mainBasePos.X.Scale, mainBasePos.X.Offset, mainBasePos.Y.Scale, mainBasePos.Y.Offset + 10)
 				tw(main, 0.19, { GroupTransparency = 1, Position = hidePos }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
@@ -1308,6 +1349,7 @@ local SN = (function()
 			local chev = mkChevron(hdr, P.Group, true)
 
 			local listBox = mk("Frame", {
+				Name = "ListBox",
 				Size = UDim2.new(1, 0, 0, 0),
 				AutomaticSize = Enum.AutomaticSize.Y,
 				BackgroundTransparency = 1,
@@ -1332,7 +1374,7 @@ local SN = (function()
 				if expanded then
 					listBox.Visible = true
 					listBox.AutomaticSize = Enum.AutomaticSize.None
-					local targetH = listLay.AbsoluteContentSize.Y
+					local targetH = listLay.AbsoluteContentSize.Y / getMainScale()
 					listBox.Size = UDim2.new(1, 0, 0, 0)
 					tw(listBox, 0.24, { Size = UDim2.new(1, 0, 0, targetH) }, Enum.EasingStyle.Quint)
 					task.delay(0.25, function()
@@ -1343,7 +1385,7 @@ local SN = (function()
 						end
 					end)
 				else
-					local curH = listBox.AbsoluteSize.Y
+					local curH = listBox.AbsoluteSize.Y / getMainScale()
 					listBox.AutomaticSize = Enum.AutomaticSize.None
 					listBox.Size = UDim2.new(1, 0, 0, curH)
 					tw(listBox, 0.20, { Size = UDim2.new(1, 0, 0, 0) }, Enum.EasingStyle.Quint)
@@ -1631,9 +1673,12 @@ local SN = (function()
 		local searchList = mk("ScrollingFrame", {
 			Position = UDim2.new(0, 0, 0, 40),
 			Size = UDim2.new(1, 0, 1, -40),
+			Active = true,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			ScrollBarThickness = 2,
+			ScrollBarThickness = UserInputService.TouchEnabled and 7 or 3,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 			CanvasSize = UDim2.new(0, 0, 0, 0),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
 			ZIndex = 62,
@@ -1921,12 +1966,20 @@ local SN = (function()
 				end
 			end
 			activeTab = tabObj
-			if tabObj.syncCanvas then task.defer(tabObj.syncCanvas) end
-			-- Silky Fade-In + Upward Slide Page Transition!
+			-- Silky Fade-In + Upward Slide Page Transition (avoid nested CanvasGroup on Touch/Delta!)
 			tabObj.pageCanvas.Visible = true
-			tabObj.pageCanvas.GroupTransparency = 1
-			tabObj.pageCanvas.Position = UDim2.new(0, 0, 0, 10)
-			tw(tabObj.pageCanvas, 0.24, { GroupTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
+			if tabObj.pageCanvas:IsA("CanvasGroup") then
+				tabObj.pageCanvas.GroupTransparency = 1
+				tabObj.pageCanvas.Position = UDim2.new(0, 0, 0, 10)
+				tw(tabObj.pageCanvas, 0.24, { GroupTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
+			else
+				tabObj.pageCanvas.Position = UDim2.new(0, 0, 0, 0)
+			end
+			if tabObj.syncCanvas then
+				task.defer(tabObj.syncCanvas)
+				task.delay(0.14, tabObj.syncCanvas)
+				task.delay(0.36, tabObj.syncCanvas)
+			end
 		end
 
 		function Window:SelectTab(tabName)
@@ -1988,30 +2041,32 @@ local SN = (function()
 				Text = name,
 			}, tBtn)
 
-			-- CanvasGroup Wrapper for true Fade-In Tab Transitions!
-			local pageCanvas = mk("CanvasGroup", {
+			-- Use plain Frame on Touch/Delta mobile (avoids nested CanvasGroup scroll clipping on Android GPUs!)
+			local pageCanvasProps = {
 				Name = "PageWrap_" .. name,
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
-				GroupTransparency = 0,
 				Visible = false,
-			}, contentHost)
+			}
+			if not UserInputService.TouchEnabled then pageCanvasProps.GroupTransparency = 0 end
+			local pageCanvas = mk(UserInputService.TouchEnabled and "Frame" or "CanvasGroup", pageCanvasProps, contentHost)
 
-			-- Page Container with 2-COLUMN MASONRY + SILKY SMOOTH SCROLL!
+			-- Page Container with 2-COLUMN MASONRY (1-COLUMN ON MOBILE/DELTA) + FULL BOTTOM SCROLL!
 			local page = mk("ScrollingFrame", {
 				Name = "Page_" .. name,
 				Size = UDim2.fromScale(1, 1),
 				Active = true,
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
-				ScrollBarThickness = UserInputService.TouchEnabled and 6 or 3,
+				ScrollBarThickness = UserInputService.TouchEnabled and 8 or 3,
 				ScrollingDirection = Enum.ScrollingDirection.Y,
+				ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 				ScrollBarImageColor3 = Color3.fromRGB(68, 72, 86),
-				ScrollBarImageTransparency = 0.25,
+				ScrollBarImageTransparency = 0.22,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
 				AutomaticCanvasSize = Enum.AutomaticSize.None,
 			}, pageCanvas)
-			addPad(page, 12, 18, 12, 12)
+			addPad(page, 12, 22, 12, 12)
 			local clampPageScroll = attachSmoothScroll(page, 84, function() return isWinOpen and pageCanvas.Visible end)
 
 			local colsHolder = mk("Frame", {
@@ -2039,37 +2094,46 @@ local SN = (function()
 
 			local function syncPageCanvas()
 				if not page.Parent or not colsHolder.Parent then return end
+				-- CRITICAL FIX FOR MOBILE / DELTA: convert screen pixels (Absolute*) back to unscaled local pixels
+				-- by dividing by getMainScale(), eliminating the double-scale cut-off that stuck scrolling halfway!
+				local sc = getMainScale()
 				local totalH
 				local function measuredColumnHeight(column, layout)
-					local height = layout.AbsoluteContentSize.Y
-					local scrollY = page.CanvasPosition.Y
+					local height = layout.AbsoluteContentSize.Y / sc
+					local colTop = column.AbsolutePosition.Y
+					local sumCards = 0
+					local cardCount = 0
 					for _, child in ipairs(column:GetChildren()) do
 						if child:IsA("GuiObject") and child.Visible then
-							local bottom = child.AbsolutePosition.Y - column.AbsolutePosition.Y + scrollY + child.AbsoluteSize.Y
+							local cSizeY = child.AbsoluteSize.Y / sc
+							local bottom = (child.AbsolutePosition.Y - colTop + child.AbsoluteSize.Y) / sc
 							height = math.max(height, bottom)
+							sumCards = sumCards + cSizeY
+							cardCount = cardCount + 1
 						end
 					end
-					return height
+					if cardCount > 0 then
+						height = math.max(height, sumCards + (cardCount - 1) * 10)
+					end
+					return math.max(height, column.AbsoluteSize.Y / sc)
 				end
 				if isSingleColumnMode then
 					local lH = measuredColumnHeight(leftCol, leftLay)
 					local rH = measuredColumnHeight(rightCol, rightLay)
-					rightCol.Position = UDim2.new(0, 0, 0, lH + (lH > 0 and 10 or 0))
+					rightCol.Position = UDim2.new(0, 0, 0, math.ceil(lH + (lH > 0 and 10 or 0)))
 					totalH = lH + rH + ((lH > 0 and rH > 0) and 10 or 0)
 				else
 					rightCol.Position = UDim2.new(0.5, 5, 0, 0)
 					totalH = math.max(measuredColumnHeight(leftCol, leftLay), measuredColumnHeight(rightCol, rightLay))
 				end
-				-- AutomaticSize can settle one frame after nested controls/cards change,
-				-- especially on touch clients. Include the actual column extents too.
-				local leftBottom = leftCol.Position.Y.Offset + leftCol.AbsoluteSize.Y
-				local rightBottom = rightCol.Position.Y.Offset + rightCol.AbsoluteSize.Y
+				local leftBottom = leftCol.Position.Y.Offset + (leftCol.AbsoluteSize.Y / sc)
+				local rightBottom = rightCol.Position.Y.Offset + (rightCol.AbsoluteSize.Y / sc)
 				totalH = math.max(totalH, leftBottom, rightBottom)
-				colsHolder.Size = UDim2.new(1, 0, 0, totalH + 8)
-				-- Include the holder, page padding, and a larger touch-safe tail so the
-				-- last card can clear the bottom edge on phones and tablets.
-				local tail = UserInputService.TouchEnabled and 96 or 64
-				local required = math.max(page.AbsoluteWindowSize.Y, math.ceil(totalH + tail))
+				colsHolder.Size = UDim2.new(1, 0, 0, math.ceil(totalH + 16))
+				local winHLocal = page.AbsoluteWindowSize.Y / sc
+				-- Generous mobile tail ensures the very last toggle/button/dropdown clears the bottom edge cleanly!
+				local tail = UserInputService.TouchEnabled and 180 or 72
+				local required = math.max(math.ceil(winHLocal), math.ceil(totalH + tail))
 				page.CanvasSize = UDim2.new(0, 0, 0, required)
 				task.defer(clampPageScroll)
 			end
@@ -2077,6 +2141,8 @@ local SN = (function()
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			leftCol:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
 			rightCol:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
+			leftCol.ChildAdded:Connect(function() task.defer(syncPageCanvas) end)
+			rightCol.ChildAdded:Connect(function() task.defer(syncPageCanvas) end)
 			page:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncPageCanvas)
 			page:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(syncPageCanvas)
 
@@ -2157,7 +2223,7 @@ local SN = (function()
 						end
 						if card.Parent ~= target then card.Parent = target end
 						if card.LayoutOrder ~= entry.order then card.LayoutOrder = entry.order end
-						local cardHeight = math.max(48, card.AbsoluteSize.Y)
+						local cardHeight = math.max(48, card.AbsoluteSize.Y / getMainScale())
 						if target == leftCol then
 							leftHeight = leftHeight + cardHeight + 10
 							leftCount = leftCount + 1
@@ -2875,9 +2941,12 @@ local SN = (function()
 
 					local listFrame = mk("ScrollingFrame", {
 						Size = UDim2.new(1, 0, 0, 0),
+						Active = true,
 						BackgroundColor3 = P.WinBg,
 						BorderSizePixel = 0,
-						ScrollBarThickness = 2,
+						ScrollBarThickness = UserInputService.TouchEnabled and 7 or 3,
+						ScrollingDirection = Enum.ScrollingDirection.Y,
+						ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 						ScrollBarImageColor3 = Color3.fromRGB(60, 66, 80),
 						CanvasSize = UDim2.new(0, 0, 0, 0),
 						AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -2885,6 +2954,7 @@ local SN = (function()
 						ClipsDescendants = true,
 						LayoutOrder = 3,
 					}, wrap)
+					listFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
 					addCorner(listFrame, 8)
 					addStroke(listFrame, P.InnerStroke, 1, 0)
 					addPad(listFrame, 4, 4, 4, 4)
@@ -3512,7 +3582,7 @@ local castRetryAt = 0
 local lastShake = 0
 local lureEnteredAt = 0
 local lastReel
-local RB={enabled=true,speed=7,safeMode=true,minDur=1.25,progressBonus=0,lostProgressReduction=0,resilienceBonus=0,barSizeBonus=0,modifierObj=nil,modifiers={},held=false,obj=nil,startAt=0,nextReactAt=0,lastTick=0,statusAt=0,fullAt=0,origBarSize=nil,origMinBarSize=nil,origBarPosition=nil,barPatched=false,fullBar=true,fullBarConn=nil,fullBarObj=nil,fullBarOrigSize=nil,fullBarOrigMin=nil,fullBarOrigPos=nil}
+local RB={enabled=true,controlEnabled=true,speed=7,safeMode=true,minDur=1.25,progressBonus=0,trueProgressBonus=0,lostProgressReduction=0,resilienceBonus=0,barSizeBonus=0,fishSlowdown=0,barControlMult=1,noEdgeBounce=false,noFail=false,freezeFish=false,unlockProgress=false,modifierObj=nil,modifiers={},held=false,obj=nil,startAt=0,nextReactAt=0,lastTick=0,statusAt=0,fullAt=0,origBarSize=nil,origMinBarSize=nil,origBarPosition=nil,origElasticity=nil,origNoFail=nil,origMovePaused=nil,barPatched=false,fullBar=true,fullBarConn=nil,createdConn=nil,fullBarObj=nil,fullBarOrigSize=nil,fullBarOrigMin=nil,fullBarOrigPos=nil,liveLabel=nil,liveAt=0,applyingPreset=false}
 local legitReelEnabled=false
 local legitReelHeld=false
 local legitReelObject
@@ -3716,7 +3786,7 @@ local function caughtCount()
     local caught=folder and folder:FindFirstChild("tracker_fishcaught")
     return caught and caught.Value or 0
 end
-local function fishingInventorySnapshot()
+local function fishingInventorySnapshot(includeAll)
     if not fishingDataController then
         local ok,controller=pcall(function()
             return mobileSupport.requireIsolated(RS.client.legacyControllers.DataController)
@@ -3725,47 +3795,150 @@ local function fishingInventorySnapshot()
     end
     local data=fishingDataController and fishingDataController.InventoryReplicator and fishingDataController.InventoryReplicator.Data
     local inventory=data and data.Inventory
-    if type(inventory)~="table" then return nil end
     local snapshot={}
-    for key,entry in pairs(inventory or {}) do
-        if type(entry)=="table" and type(entry.name)=="string" and library and library.fish and library.fish[entry.name] then
-            local sub=type(entry.sub)=="table" and entry.sub or {}
-            snapshot[tostring(key)]={
-                name=entry.name,
-                count=math.max(0,tonumber(sub.Stack) or 1),
-                mutation=tostring(sub.Mutation or "Normal"),
-                shiny=sub.Shiny==true,
-                sparkling=sub.Sparkling==true,
-                weight=tonumber(sub.Weight),
-            }
+    local indexedNames={}
+    if type(inventory)=="table" then
+        for key,entry in pairs(inventory) do
+            if type(entry)=="table" then
+                local sub=type(entry.sub)=="table" and entry.sub or {}
+                local rawName=entry.name or entry.Name or sub.Name
+                if type(rawName)=="string" and rawName~="" then
+                    local isFish=(library and library.fish and library.fish[rawName]~=nil) or (sub.Weight~=nil)
+                    if includeAll or isFish then
+                        local cnt=math.max(1,tonumber(sub.Stack or sub.Amount or entry.stack) or 1)
+                        local mut=tostring(sub.Mutation or sub.mutation or "Normal")
+                        if mut=="" then mut="Normal" end
+                        snapshot[tostring(key)]={
+                            key=tostring(key),
+                            name=rawName,
+                            count=cnt,
+                            mutation=mut,
+                            shiny=sub.Shiny==true,
+                            sparkling=sub.Sparkling==true,
+                            weight=tonumber(sub.Weight),
+                            favourited=sub.Favourited==true,
+                            isFish=isFish,
+                        }
+                        indexedNames[string.lower(rawName)]=(indexedNames[string.lower(rawName)] or 0)+cnt
+                    end
+                end
+            end
+        end
+    end
+    -- Also scan Backpack & Character hotbar tools so equipped/hotbar fish are NEVER missed!
+    local c=player.Character
+    local bp=player:FindFirstChildOfClass("Backpack")
+    local hotbarSeen={}
+    for _,container in ipairs({c,bp}) do
+        for _,tool in ipairs(container and container:GetChildren() or {}) do
+            if tool:IsA("Tool") and not tool:FindFirstChild("values") then
+                local rawName=tool.Name
+                local isFish=(library and library.fish and library.fish[rawName]~=nil)
+                if includeAll or isFish then
+                    local linkId=tostring(tool:GetAttribute("Link") or tool:GetAttribute("ItemId") or tool:GetAttribute("Id") or "")
+                    if linkId=="" or not snapshot[linkId] then
+                        local low=string.lower(rawName)
+                        hotbarSeen[low]=(hotbarSeen[low] or 0)+1
+                        -- Only add hotbar entry if not already represented in InventoryReplicator
+                        if (indexedNames[low] or 0)<hotbarSeen[low] then
+                            local stackVal=tool:FindFirstChild("stack") or tool:FindFirstChild("Stack")
+                            local cnt=math.max(1,tonumber(stackVal and stackVal.Value) or 1)
+                            local mut=tostring(tool:GetAttribute("Mutation") or (tool:FindFirstChild("Mutation") and tool.Mutation.Value) or "Normal")
+                            if mut=="" then mut="Normal" end
+                            local hKey="hotbar_"..container.Name.."_"..rawName.."_"..tostring(hotbarSeen[low])
+                            snapshot[hKey]={
+                                key=hKey,
+                                name=rawName,
+                                count=cnt,
+                                mutation=mut,
+                                shiny=tool:GetAttribute("Shiny")==true,
+                                sparkling=tool:GetAttribute("Sparkling")==true,
+                                weight=tonumber(tool:GetAttribute("Weight")),
+                                isFish=isFish,
+                            }
+                        end
+                    end
+                end
+            end
         end
     end
     return snapshot
 end
+getgenv().SNHubCatchHistory=getgenv().SNHubCatchHistory or {}
+getgenv().SNHubCatchListeners=getgenv().SNHubCatchListeners or {}
+getgenv().SNHubInventory={
+    Snapshot=fishingInventorySnapshot,
+    CountFish=function(names,opts)
+        opts=type(opts)=="table" and opts or {}
+        local nameList={}
+        if type(names)=="string" and names~="" then nameList={string.lower(names)}
+        elseif type(names)=="table" then
+            for _,n in ipairs(names) do if type(n)=="string" and n~="" then table.insert(nameList,string.lower(n)) end end
+        end
+        local wantMut=opts.mutation and opts.mutation~="" and string.lower(tostring(opts.mutation)) or nil
+        local snap=fishingInventorySnapshot(opts.includeAll==true)
+        local total,firstMatch=0,nil
+        for _,item in pairs(type(snap)=="table" and snap or {}) do
+            local fishOk=(#nameList==0)
+            if not fishOk then
+                local low=string.lower(tostring(item.name or ""))
+                for _,wanted in ipairs(nameList) do
+                    if low==wanted then fishOk=true break end
+                end
+            end
+            local mutOk=(not wantMut) or (string.lower(tostring(item.mutation or ""))==wantMut)
+            local shOk=(not opts.shiny) or item.shiny==true
+            local spOk=(not opts.sparkling) or item.sparkling==true
+            if fishOk and mutOk and shOk and spOk then
+                total=total+(tonumber(item.count) or 1)
+                if not firstMatch then firstMatch=item end
+            end
+        end
+        return total,firstMatch
+    end,
+    HasFish=function(names,opts)
+        local minCount=type(opts)=="table" and math.max(1,tonumber(opts.minCount) or 1) or 1
+        local total,firstMatch=getgenv().SNHubInventory.CountFish(names,opts)
+        return total>=minCount,total,firstMatch
+    end,
+    LastCatch=function() return getgenv().SNHubLastCaughtFish end,
+    CatchHistory=function() return getgenv().SNHubCatchHistory end,
+    OnCatch=function(fn)
+        if type(fn)=="function" then table.insert(getgenv().SNHubCatchListeners,fn) end
+    end,
+}
 local function notifyAutoFishCatch(before)
-    if not autoCatchNotify then return end
     local baseline=type(before)=="table" and before or nil
     task.spawn(function()
-        local found
-        local deadline=os.clock()+2
+        local found,deltaCount
+        local deadline=os.clock()+2.5
         repeat
-            if not alive() or not autoCatchNotify then return end
+            if not alive() then return end
             local current=fishingInventorySnapshot()
             if baseline and type(current)=="table" then
                 for key,item in pairs(current) do
                     local previous=baseline[key]
-                    if not previous or previous.name~=item.name or item.count>(tonumber(previous.count) or 0) then
+                    if not previous or previous.name~=item.name then
                         found=item
+                        deltaCount=tonumber(item.count) or 1
+                        break
+                    elseif (tonumber(item.count) or 1)>(tonumber(previous.count) or 0) then
+                        found=item
+                        deltaCount=(tonumber(item.count) or 1)-(tonumber(previous.count) or 0)
                         break
                     end
                 end
             end
             if found then break end
-            task.wait(0.15)
+            task.wait(0.12)
         until os.clock()>=deadline
-        if not alive() or not autoCatchNotify then return end
+        if not alive() then return end
+        local okCnt,srvCnt=pcall(serverFishCount)
+        if okCnt and tonumber(srvCnt) then inventoryFishStat:Set(srvCnt) end
         if not found then
-            SN:Notify({Title="Auto Fishing · Fish caught",Content="The server confirmed the catch; weight/mutation details have not appeared in inventory yet.",Duration=5})
+            if autoCatchNotify then
+                SN:Notify({Title="Auto Fishing · Fish caught",Content="The server confirmed the catch; weight/mutation details have not appeared in inventory yet.",Duration=5})
+            end
             return
         end
         local variants={}
@@ -3773,10 +3946,34 @@ local function notifyAutoFishCatch(before)
         if found.shiny then table.insert(variants,"Shiny") end
         if found.sparkling then table.insert(variants,"Sparkling") end
         local mutation=#variants>0 and table.concat(variants," + ") or "Normal"
-local weight=found.weight and string.format("%.2f kg",found.weight) or "weight unavailable"
-        SN:Notify({Title="Auto Fishing · "..found.name,Content=weight.." · "..mutation,Duration=6})
-        if webhookEnabled and webhookCatchEnabled then
-            sendFischWebhook("Ikan tertangkap · "..found.name,weight.." · "..mutation,"catch")
+        local weight=found.weight and string.format("%.2f kg",found.weight) or "weight unavailable"
+        local _,totalOwned=getgenv().SNHubInventory.CountFish(found.name)
+        local catchRecord={
+            name=found.name,
+            countDelta=deltaCount or 1,
+            totalOwned=totalOwned or found.count or 1,
+            mutation=found.mutation,
+            mutationLabel=mutation,
+            shiny=found.shiny==true,
+            sparkling=found.sparkling==true,
+            weight=found.weight,
+            weightLabel=weight,
+            at=os.clock(),
+        }
+        getgenv().SNHubLastCaughtFish=catchRecord
+        local hist=getgenv().SNHubCatchHistory
+        table.insert(hist,1,catchRecord)
+        while #hist>50 do table.remove(hist) end
+        player:SetAttribute("SNLastCaughtFish",string.format("%s (%s · %s)",found.name,mutation,weight))
+        setStatus(string.format("Tertangkap: %s · %s · %s (inv: %d)",found.name,weight,mutation,catchRecord.totalOwned))
+        for _,cb in ipairs(getgenv().SNHubCatchListeners or {}) do
+            pcall(cb,catchRecord)
+        end
+        if autoCatchNotify then
+            SN:Notify({Title="Auto Fishing · "..found.name,Content=weight.." · "..mutation.." · Total di inv: "..tostring(catchRecord.totalOwned),Duration=6})
+            if webhookEnabled and webhookCatchEnabled then
+                sendFischWebhook("Ikan tertangkap · "..found.name,weight.." · "..mutation,"catch")
+            end
         end
     end)
 end
@@ -3982,27 +4179,154 @@ local function tryShake()
     return true
 end
 
-local function forceFullReelBarNow()
-    if not RB.fullBar then return end
-    local active=reelController and reelController.ActiveReel
-    if active and active.active then
-        if RB.fullBarObj~=active then
-            RB.fullBarObj=active
-            RB.fullBarOrigSize=tonumber(active.barSize)
-            RB.fullBarOrigMin=tonumber(active.minBarSize)
-            RB.fullBarOrigPos=tonumber(active.barPosition)
+local function applyReelModifiers(active,forceInit)
+    if not active or (not forceInit and not active.active) then return end
+    if RB.modifierObj~=active then
+        RB.modifierObj=active
+        RB.modifiers={}
+        RB.fullBarObj=active
+        RB.fullBarOrigSize=tonumber(active.barSize)
+        RB.fullBarOrigMin=tonumber(active.minBarSize) or 0
+        RB.fullBarOrigPos=tonumber(active.barPosition) or 0.5
+        local rodCore=active.core and active.core.rod
+        local mgCore=active.core and active.core.minigame
+        local fishCore=active.core and active.core.fish
+        RB.origElasticity=rodCore and tonumber(rodCore.BarElasticity) or 0.5
+        RB.origNoFail=mgCore and (mgCore.NoFail==true) or false
+        RB.origMovePaused=fishCore and (fishCore.MovementPaused==true) or false
+    end
+    local on=RB.controlEnabled==true
+    local fullBarOn=RB.fullBar==true
+    local useFullBar=on and fullBarOn
+    local extraBar=on and (not useFullBar) and math.clamp(tonumber(RB.barSizeBonus) or 0,0,0.7) or 0
+    local resBonus=on and math.clamp(tonumber(RB.resilienceBonus) or 0,0,300) or 0
+    local progBonus=on and math.clamp(tonumber(RB.progressBonus) or 0,0,3) or 0
+    local trueProgBonus=on and math.clamp(tonumber(RB.trueProgressBonus) or 0,0,3) or 0
+    local lossPct=on and math.clamp(tonumber(RB.lostProgressReduction) or 0,0,100) or 0
+    local lossMult=1-(lossPct/100)
+    local slowPct=on and math.clamp(tonumber(RB.fishSlowdown) or 0,0,90) or 0
+    local fishMoveMult=math.max(0.08,1-(slowPct/100))
+    local fishIntervalMult=1+(slowPct/100)*3.5
+    local barCtrlMult=on and math.clamp(tonumber(RB.barControlMult) or 1,1,4) or 1
+    local function setModifier(key,mode,value)
+        if type(active.CreateModifier)~="function" then return end
+        local id=key..":"..mode
+        local modifier=RB.modifiers[id]
+        if not modifier then
+            local ok,result=pcall(function() return active:CreateModifier(key,mode) end)
+            if ok and result then modifier=result RB.modifiers[id]=result end
         end
-        pcall(function()
+        if modifier then
+            pcall(function()
+                if modifier.Value~=value then modifier.Value=value end
+            end)
+        end
+    end
+    -- Apply all verified ReelController modifier channels (works across all rods & passives)
+    setModifier("barSize","force_add",useFullBar and 1 or extraBar)
+    setModifier("resilience","force_add",resBonus)
+    setModifier("progressefficiency","force_add",progBonus)
+    setModifier("trueprogressefficiency","force_add",trueProgBonus)
+    setModifier("progressLossMultiplier","force_multiply",lossMult)
+    setModifier("movementfactor","force_multiply",fishMoveMult)
+    setModifier("moveIntervalFactor","multiply",fishIntervalMult)
+    setModifier("barMoveSpeed","multiply",barCtrlMult)
+    setModifier("accel","multiply",barCtrlMult)
+    -- Apply direct physics & protection controls cleanly (with exact restore when turned OFF)
+    pcall(function()
+        local rodCore=active.core and active.core.rod
+        if rodCore then
+            rodCore.BarElasticity=(on and RB.noEdgeBounce) and 0 or (RB.origElasticity or 0.5)
+        end
+        local mgCore=active.core and active.core.minigame
+        if mgCore then
+            mgCore.NoFail=(on and RB.noFail) and true or (RB.origNoFail==true)
+        end
+        local fishCore=active.core and active.core.fish
+        if fishCore then
+            if on and RB.freezeFish then
+                fishCore.MovementPaused=true
+                fishCore.CurrentVelocity=0
+            elseif RB.origMovePaused~=nil then
+                fishCore.MovementPaused=RB.origMovePaused==true
+            end
+        end
+        if on and RB.unlockProgress then
+            active.progressLocked=false
+        end
+    end)
+    -- Sync bar width both mechanically (GetValueNow/barSize) and visually (reel_playerbar for ALL custom rod UIs)
+    pcall(function()
+        if useFullBar then
             active.minBarSize=1
             active.barSize=1
             active.barPosition=0.5
             local playerBar=active.reel_playerbar
-            if playerBar then
+            if playerBar and playerBar:IsA("GuiObject") then
                 playerBar.Size=UDim2.fromScale(1,playerBar.Size.Y.Scale)
                 playerBar.Position=UDim2.fromScale(0.5,0.5)
             end
-        end)
+            RB.barPatched=true
+        else
+            if RB.barPatched then
+                active.minBarSize=RB.fullBarOrigMin or 0
+                RB.barPatched=false
+            end
+            local computedSize=type(active.GetValueNow)=="function" and tonumber(active:GetValueNow("barSize")) or tonumber(active.barSize)
+            if computedSize then
+                local clampedSize=math.clamp(computedSize,tonumber(active.minBarSize) or 0,1)
+                active.barSize=clampedSize
+                if on and extraBar>0 then
+                    local playerBar=active.reel_playerbar
+                    if playerBar and playerBar:IsA("GuiObject") then
+                        playerBar.Size=UDim2.fromScale(clampedSize,playerBar.Size.Y.Scale)
+                    end
+                end
+            end
+        end
+        if type(active.GetValueNow)=="function" then
+            local liveRes=tonumber(active:GetValueNow("resilience"))
+            if liveRes then active.resilience=liveRes end
+            local liveProg=tonumber(active:GetValueNow("progressefficiency"))
+            if liveProg then active.progressefficiency=liveProg end
+            local liveTrue=tonumber(active:GetValueNow("trueprogressefficiency"))
+            if liveTrue then active.trueprogressefficiency=liveTrue end
+            local liveLoss=tonumber(active:GetValueNow("progressLossMultiplier"))
+            if liveLoss then active.progressLossMultiplier=liveLoss end
+            local liveMove=tonumber(active:GetValueNow("movementfactor"))
+            if liveMove then active.movementfactor=liveMove end
+            local liveInt=tonumber(active:GetValueNow("moveIntervalFactor"))
+            if liveInt then active.moveIntervalFactor=liveInt end
+            local liveBms=tonumber(active:GetValueNow("barMoveSpeed"))
+            if liveBms then active.barMoveSpeed=liveBms end
+            local liveAcc=tonumber(active:GetValueNow("accel"))
+            if liveAcc then active.accel=liveAcc end
+        end
+    end)
+    -- Update live Reel Control telemetry readout in UI (throttled to 5 Hz)
+    local now=os.clock()
+    if RB.liveLabel and now-(RB.liveAt or 0)>=0.2 then
+        RB.liveAt=now
+        local rName=tostring(active.rodName or (active.rod and active.rod.Name) or "Rod")
+        local bPct=math.floor(math.clamp(tonumber(active.barSize) or 0,0,1)*100+0.5)
+        local rVal=math.floor((tonumber(active.resilience) or 0)+0.5)
+        local pPct=math.floor(((tonumber(active.progressefficiency) or 1)-1)*100+0.5)
+        local tpPct=math.floor(((tonumber(active.trueprogressefficiency) or 1)-1)*100+0.5)
+        local lPct=math.floor(math.clamp(tonumber(active.progressLossMultiplier) or 1,0,2)*100+0.5)
+        local fPct=math.floor(math.clamp(tonumber(active.movementfactor) or 1,0,2)*100+0.5)
+        RB.liveLabel:SetText(string.format("Live [%s]: Bar %d%% · Res %d · Prog %+d%% · True %+d%% · Loss %d%% · Fish %d%%",rName,bPct,rVal,pPct,tpPct,lPct,fPct))
     end
+end
+
+local function forceFullReelBarNow()
+    local active=reelController and reelController.ActiveReel
+    if active and active.active then
+        applyReelModifiers(active)
+    elseif RB.liveLabel and RB.liveAt>0 and os.clock()-RB.liveAt>1 then
+        RB.liveAt=0
+        RB.liveLabel:SetText(RB.controlEnabled and "Reel Control: Aktif (Support Semua Rod)" or "Reel Control: OFF")
+    end
+    if not (RB.controlEnabled and RB.fullBar) then return end
     local pg=player:FindFirstChildOfClass("PlayerGui")
     local reelGui=pg and pg:FindFirstChild("reel")
     if reelGui then
@@ -4016,40 +4340,21 @@ local function forceFullReelBarNow()
 end
 
 local function restoreFullReelBar()
-    local active=RB.fullBarObj
-    if active then
+    local active=reelController and reelController.ActiveReel or RB.fullBarObj
+    if active and active.active then
+        applyReelModifiers(active)
+        pcall(function()
+            if type(active.Update)=="function" then active:Update(0) end
+            if type(active.UpdateUI)=="function" then active:UpdateUI(1/60) end
+        end)
+    elseif active then
         pcall(function()
             active.minBarSize=RB.fullBarOrigMin or 0
             active.barSize=RB.fullBarOrigSize or active.barSize
             active.barPosition=RB.fullBarOrigPos or 0.5
         end)
     end
-    RB.fullBarObj=nil
-    RB.fullBarOrigSize=nil
-    RB.fullBarOrigMin=nil
-    RB.fullBarOrigPos=nil
-end
-
-local function applyReelModifiers(active)
-    if not active or not active.active then return end
-    if RB.modifierObj~=active then
-        RB.modifierObj=active
-        RB.modifiers={}
-    end
-    if type(active.CreateModifier)~="function" then return end
-    local function setModifier(key,mode,value)
-        local id=key..":"..mode
-        local modifier=RB.modifiers[id]
-        if not modifier then
-            local ok,result=pcall(function() return active:CreateModifier(key,mode) end)
-            if ok then modifier=result RB.modifiers[id]=result end
-        end
-        if modifier then pcall(function() modifier.Value=value end) end
-    end
-    setModifier("progressefficiency","force_add",math.clamp(tonumber(RB.progressBonus) or 0,0,3))
-    setModifier("progressLossMultiplier","multiply",1-math.clamp(tonumber(RB.lostProgressReduction) or 0,0,90)/100)
-    setModifier("resilience","force_add",math.clamp(tonumber(RB.resilienceBonus) or 0,0,100))
-    setModifier("barSize","force_add",math.clamp(tonumber(RB.barSizeBonus) or 0,0,0.5))
+    RB.barPatched=false
 end
 
 local function snapCheckReel(active)
@@ -4145,34 +4450,8 @@ local function tryReelBooster()
     end
     local autoFishingFlag=SN.Flags.AutoFishing
     local autoFishingActive=autoFishingFlag and autoFishingFlag:Get()==true
-    if RB.fullBar then
-        pcall(function()
-            -- The white movable player bar is separate from the lower progress bar.
-            -- Keep both the model value and the live UI at the full black-track width.
-            activeReel.minBarSize=1
-            activeReel.barSize=1
-            activeReel.barPosition=0.5
-            if type(activeReel.Update)=="function" then activeReel:Update(0) end
-            if type(activeReel.UpdateUI)=="function" then activeReel:UpdateUI(1/60) end
-            local playerBar=activeReel.reel_playerbar
-            if playerBar then
-                playerBar.Size=UDim2.fromScale(1,playerBar.Size.Y.Scale)
-                playerBar.Position=UDim2.fromScale(0.5,0.5)
-            end
-            RB.barPatched=true
-        end)
-    elseif RB.obj==activeReel and RB.barPatched then
-        pcall(function()
-            activeReel.minBarSize=RB.origMinBarSize or 0
-            activeReel.barSize=RB.origBarSize or activeReel.barSize
-            activeReel.barPosition=RB.origBarPosition or 0.5
-            if type(activeReel.Update)=="function" then activeReel:Update(0) end
-            if type(activeReel.UpdateUI)=="function" then activeReel:UpdateUI(1/60) end
-        end)
-        RB.barPatched=false
-    end
+    -- Bar width, resilience, progress, slowdown, and physics controls are unified inside applyReelModifiers(activeReel).
     -- The reel UI can exist briefly before the controller reports loaded=true.
-    -- Expand the white player bar during that window, then continue normal booster logic.
     if not activeReel.loaded then return true end
     local dt=math.clamp(now-RB.lastTick,0.001,0.1)
     RB.lastTick=now
@@ -4371,6 +4650,101 @@ end})
 rodCastCard:CreateButton({Name="Cast Sekali",Callback=function()
     safeCall("Cast",tryCast)
 end})
+RB.liveLabel=reelCard:CreateLabel("Reel Control: Aktif (Support Semua Rod)")
+reelCard:CreateToggle({Name="Aktifkan Reel Control (Semua Rod)",Default=true,Flag="ReelControlEnabled",Callback=function(on)
+    RB.controlEnabled=on==true
+    if RB.liveLabel then RB.liveLabel:SetText(RB.controlEnabled and "Reel Control: Aktif (Support Semua Rod)" or "Reel Control: OFF") end
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateDropdown({Name="Preset Cepat Reel Control",Options={"Custom","Normal (Default)","Nyaman & Aman","Boss / Mythical Hunter","Full Max (OP)"},Default="Custom",Flag="ReelControlPreset",Callback=function(choice)
+    if RB.applyingPreset or choice=="Custom" then return end
+    RB.applyingPreset=true
+    pcall(function()
+        local presets={
+            ["Normal (Default)"]={bar=0,res=0,slow=0,ctrl=1,prog=0,tprog=0,loss=0,bounce=false,nofail=false,freeze=false,unlock=false,full=false},
+            ["Nyaman & Aman"]={bar=0.25,res=80,slow=35,ctrl=1.5,prog=0.5,tprog=0.3,loss=50,bounce=true,nofail=false,freeze=false,unlock=false,full=false},
+            ["Boss / Mythical Hunter"]={bar=0.45,res=200,slow=70,ctrl=2.25,prog=1.5,tprog=1.5,loss=90,bounce=true,nofail=true,freeze=false,unlock=true,full=false},
+            ["Full Max (OP)"]={bar=0.7,res=300,slow=90,ctrl=3.5,prog=3.0,tprog=3.0,loss=100,bounce=true,nofail=true,freeze=true,unlock=true,full=true},
+        }
+        local p=presets[choice]
+        if not p then return end
+        if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+        if SN.Flags.AutoFullReelBar then SN.Flags.AutoFullReelBar:Set(p.full) end
+        if SN.Flags.ReelBarSizeBonus then SN.Flags.ReelBarSizeBonus:Set(p.bar) end
+        if SN.Flags.ReelResilienceBonus then SN.Flags.ReelResilienceBonus:Set(p.res) end
+        if SN.Flags.ReelFishSlowdown then SN.Flags.ReelFishSlowdown:Set(p.slow) end
+        if SN.Flags.ReelBarControlMult then SN.Flags.ReelBarControlMult:Set(p.ctrl) end
+        if SN.Flags.ReelProgressBonus then SN.Flags.ReelProgressBonus:Set(p.prog) end
+        if SN.Flags.ReelTrueProgressBonus then SN.Flags.ReelTrueProgressBonus:Set(p.tprog) end
+        if SN.Flags.ReelLostProgressReduction then SN.Flags.ReelLostProgressReduction:Set(p.loss) end
+        if SN.Flags.ReelNoEdgeBounce then SN.Flags.ReelNoEdgeBounce:Set(p.bounce) end
+        if SN.Flags.ReelNoFail then SN.Flags.ReelNoFail:Set(p.nofail) end
+        if SN.Flags.ReelFreezeFish then SN.Flags.ReelFreezeFish:Set(p.freeze) end
+        if SN.Flags.ReelUnlockProgress then SN.Flags.ReelUnlockProgress:Set(p.unlock) end
+        SN:Notify({Title="Reel Control Preset",Content="Preset '"..tostring(choice).."' diterapkan untuk semua rod!",Duration=3})
+    end)
+    RB.applyingPreset=false
+end})
+reelCard:CreateSlider({Name="Extra Bar Width (Lebar Bar)",Min=0,Max=0.7,Default=0,Step=0.025,Suffix=" +",Flag="ReelBarSizeBonus",Callback=function(n)
+    RB.barSizeBonus=math.clamp(tonumber(n) or 0,0,0.7)
+    if RB.barSizeBonus>0 and RB.fullBar and not RB.applyingPreset then
+        RB.fullBar=false
+        if SN.Flags.AutoFullReelBar then SN.Flags.AutoFullReelBar:Set(false,true) end
+    end
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Bonus Resilience (Ikan Lebih Tenang)",Min=0,Max=300,Default=0,Step=5,Suffix=" +",Flag="ReelResilienceBonus",Callback=function(n)
+    RB.resilienceBonus=math.clamp(tonumber(n) or 0,0,300)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Perlambat Gerakan Ikan",Min=0,Max=90,Default=0,Step=5,Suffix="%",Flag="ReelFishSlowdown",Callback=function(n)
+    RB.fishSlowdown=math.clamp(tonumber(n) or 0,0,90)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Kecepatan & Respons Bar",Min=1,Max=4,Default=1,Step=0.25,Suffix="x",Flag="ReelBarControlMult",Callback=function(n)
+    RB.barControlMult=math.clamp(tonumber(n) or 1,1,4)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Bonus Progress Speed",Min=0,Max=3,Default=0,Step=0.1,Suffix=" +",Flag="ReelProgressBonus",Callback=function(n)
+    RB.progressBonus=math.clamp(tonumber(n) or 0,0,3)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Bonus True Progress Speed (Tembus Boss)",Min=0,Max=3,Default=0,Step=0.1,Suffix=" +",Flag="ReelTrueProgressBonus",Callback=function(n)
+    RB.trueProgressBonus=math.clamp(tonumber(n) or 0,0,3)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateSlider({Name="Kurangi Lost Progress (Anti-Drop)",Min=0,Max=100,Default=0,Step=5,Suffix="%",Flag="ReelLostProgressReduction",Callback=function(n)
+    RB.lostProgressReduction=math.clamp(tonumber(n) or 0,0,100)
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateToggle({Name="Anti-Bounce Tepi Bar (No Edge Bounce)",Default=false,Flag="ReelNoEdgeBounce",Callback=function(on)
+    RB.noEdgeBounce=on==true
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateToggle({Name="Anti-Fail Reel (No Fail)",Default=false,Flag="ReelNoFail",Callback=function(on)
+    RB.noFail=on==true
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateToggle({Name="Freeze Fish (Bekukan Gerakan Ikan)",Default=false,Flag="ReelFreezeFish",Callback=function(on)
+    RB.freezeFish=on==true
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
+reelCard:CreateToggle({Name="Anti-Lock Progress (Tembus Boss Lock)",Default=false,Flag="ReelUnlockProgress",Callback=function(on)
+    RB.unlockProgress=on==true
+    local ar=reelController and reelController.ActiveReel
+    if ar and ar.active then pcall(applyReelModifiers,ar) end
+end})
 reelCard:CreateSlider({Name="Reel Booster Speed",Min=1,Max=50,Default=7,Step=1,Suffix="x",Flag="ReelBoosterSpeed",Callback=function(n)
     RB.speed=math.clamp(tonumber(n) or 7,1,50)
 end})
@@ -4380,17 +4754,8 @@ end})
 reelCard:CreateSlider({Name="Min Durasi Reel Aman",Min=0.5,Max=4,Default=1.25,Step=0.25,Suffix=" dtk",Flag="ReelBoosterMinDur",Callback=function(n)
     RB.minDur=math.clamp(tonumber(n) or 1.25,0.5,4)
 end})
-reelCard:CreateSlider({Name="Bonus Progress Speed",Min=0,Max=3,Default=0,Step=0.1,Suffix=" +",Flag="ReelProgressBonus",Callback=function(n)
-    RB.progressBonus=math.clamp(tonumber(n) or 0,0,3)
-end})
-reelCard:CreateSlider({Name="Kurangi Lost Progress",Min=0,Max=90,Default=0,Step=5,Suffix="%",Flag="ReelLostProgressReduction",Callback=function(n)
-    RB.lostProgressReduction=math.clamp(tonumber(n) or 0,0,90)
-end})
-reelCard:CreateSlider({Name="Bonus Resilience",Min=0,Max=100,Default=0,Step=5,Suffix=" +",Flag="ReelResilienceBonus",Callback=function(n)
-    RB.resilienceBonus=math.clamp(tonumber(n) or 0,0,100)
-end})
-reelCard:CreateSlider({Name="Extra Bar Width",Min=0,Max=0.5,Default=0,Step=0.025,Suffix=" +",Flag="ReelBarSizeBonus",Callback=function(n)
-    RB.barSizeBonus=math.clamp(tonumber(n) or 0,0,0.5)
+reelCard:CreateButton({Name="Reset Semua Reel Control ke Default",Callback=function()
+    if SN.Flags.ReelControlPreset then SN.Flags.ReelControlPreset:Set("Normal (Default)") end
 end})
 getgenv().SNHubSetReelBooster=function(speed,on)
     if speed~=nil and SN.Flags.ReelBoosterSpeed then SN.Flags.ReelBoosterSpeed:Set(math.clamp(tonumber(speed) or 7,1,50)) end
@@ -4457,6 +4822,18 @@ local autoFishingToggle=automationCard:CreateToggle({Name="Auto Fishing",Default
         setStatus("Auto Fishing stopped") return
     end
     getgenv().SNHubAutoFishStatus:SetText("Auto Fishing: preparing rod and reading zone")
+    -- Otomatis aktifkan Auto Fully Reel Bar saat Auto Fishing menyala
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then
+        SN.Flags.ReelControlEnabled:Set(true)
+    else
+        RB.controlEnabled=true
+    end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then
+        SN.Flags.AutoFullReelBar:Set(true)
+    elseif not RB.fullBar then
+        RB.fullBar=true
+        pcall(forceFullReelBarNow)
+    end
     local zoneHandle=SN.Flags.FishingZone
     local uiZone=zoneHandle and zoneHandle:Get()
     selectedZone=type(uiZone)=="string" and uiZone~="" and uiZone or "Current Spot"
@@ -4655,25 +5032,56 @@ reelModesCard:CreateToggle({Name="Reel Booster",Default=true,Flag="ReelBooster",
 end})
 local function setAutoFullReelBar(on)
     RB.fullBar=on==true
+    if RB.fullBar and not RB.controlEnabled then
+        RB.controlEnabled=true
+        if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true,true) end
+    end
     if not RB.fullBar then restoreFullReelBar() end
     if RB.fullBar then pcall(forceFullReelBarNow) end
 end
+if type(getgenv().SNHubReelControlConns)=="table" then
+    for _,conn in ipairs(getgenv().SNHubReelControlConns) do pcall(function() conn:Disconnect() end) end
+end
+getgenv().SNHubReelControlConns={}
 local function watchAutoFullReelBar()
     if not alive() then
-        if RB.fullBarConn then pcall(function() RB.fullBarConn:Disconnect() end) end
+        for _,conn in ipairs(getgenv().SNHubReelControlConns or {}) do pcall(function() conn:Disconnect() end) end
+        getgenv().SNHubReelControlConns={}
         RB.fullBarConn=nil
+        RB.createdConn=nil
         return
     end
-    if RB.fullBar then pcall(forceFullReelBarNow) end
+    pcall(forceFullReelBarNow)
 end
 RB.fullBarConn=RunService.RenderStepped:Connect(watchAutoFullReelBar)
-reelModesCard:CreateToggle({Name="Auto Fully Reel Bar",Default=true,Flag="AutoFullReelBar",Callback=setAutoFullReelBar})
+table.insert(getgenv().SNHubReelControlConns,RB.fullBarConn)
+if reelController and reelController.OnReelCreated and type(reelController.OnReelCreated.Connect)=="function" then
+    local okC,conn=pcall(function()
+        return reelController.OnReelCreated:Connect(function(newReel)
+            if not alive() then return end
+            pcall(applyReelModifiers,newReel,true)
+            if type(newReel)=="table" then
+                if newReel.OnLoad and type(newReel.OnLoad.Connect)=="function" then
+                    pcall(function() newReel.OnLoad:Connect(function() if alive() then pcall(applyReelModifiers,newReel,true) end end) end)
+                end
+                if newReel.OnReady and type(newReel.OnReady.Connect)=="function" then
+                    pcall(function() newReel.OnReady:Connect(function() if alive() then pcall(applyReelModifiers,newReel,true) end end) end)
+                end
+            end
+        end)
+    end)
+    if okC and conn then
+        RB.createdConn=conn
+        table.insert(getgenv().SNHubReelControlConns,conn)
+    end
+end
+reelModesCard:CreateToggle({Name="Auto Fully Reel Bar (100% Lebar)",Default=true,Flag="AutoFullReelBar",Callback=setAutoFullReelBar})
 getgenv().SNHubAutoFullReelBar=SN.Flags.AutoFullReelBar
 setAutoFullReelBar(true)
 reelModesCard:CreateToggle({Name="Break Reel pada Batas Progress",Default=false,Flag="BreakReelAtThreshold",Callback=function(on) breakReelEnabled=on==true end})
 reelModesCard:CreateSlider({Name="Batas Break Reel",Min=1,Max=99,Default=50,Step=1,Suffix="%",Flag="BreakReelThreshold",Callback=function(n) breakReelAt=math.clamp(math.floor(tonumber(n) or 50),1,99) end})
 reelModesCard:CreateParagraph({Title="Break Reel",Content="Mengakhiri satu minigame sebagai gagal saat progress menyentuh batas. Ini dapat memutus streak/catch, jadi aktifkan hanya bila memang diperlukan."})
-reelModesCard:CreateParagraph({Title="Reel Booster",Content="Aktif otomatis pada 7x. Auto Fishing memakai speed, Safe Anti-Ban, Min Durasi Reel, progress, lost progress, resilience, dan ukuran bar dari pengaturan ini. Extra Bar Width berlaku saat Auto Fully Reel Bar dimatikan."})
+reelModesCard:CreateParagraph({Title="Reel Control & Booster",Content="Reel Control aktif untuk SEMUA rod (termasuk custom reel & mancing manual tanpa Auto Fishing): Extra Bar Width, Resilience, Perlambat Ikan, Respons Bar, Progress Speed, True Progress Speed, Anti-Drop Lost Progress, Anti-Bounce, Anti-Fail, Freeze Fish, dan Anti-Lock Boss. Geser Extra Bar Width otomatis mematikan Auto Fully Reel Bar agar ukuran bar langsung terlihat."})
 getgenv().SNHubReelBooster=SN.Flags.ReelBooster
 reelModesCard:CreateToggle({Name="Legit Reel",Default=false,Flag="LegitReel",Callback=function(on,active)
     legitReelEnabled=on
@@ -7341,30 +7749,661 @@ end})
 questTab:CreateParagraph({Title="Dukungan",Content="Membaca rantai quest dari data game; mendukung dialog Simple Fetch, mengambil QuestProps yang tersedia, dan objektif ikan biasa. Syarat mutation, puzzle, item khusus, serta dialog khusus dihentikan dengan alasannya. Auto Sell dijeda agar ikan quest tidak terjual."});
 
 (function()
-local masteryLibrary
-pcall(function() masteryLibrary=mobileSupport.requireIsolated(RS.shared.modules.library.rods.mastery) end)
-local masteryData=masteryLibrary and masteryLibrary.Mastery or {}
-local masteryRodNames={}
-for name,data in pairs(masteryData) do
-    if type(name)=="string" and type(data)=="table" and type(data.Quests)=="table" then table.insert(masteryRodNames,name) end
+local glideDataCtrl,glideTTC,glideCtrl
+pcall(function() glideDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
+pcall(function() glideTTC=mobileSupport.requireIsolated(RS.client.legacyControllers.TimeTrialController) end)
+pcall(function() glideCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.Items.GliderController) end)
+local trialReqRF=net:FindFirstChild("RF/TimeTrials/Request")
+local trialEndRE=net:FindFirstChild("RE/TimeTrials/End")
+local bpEquipRE=net:FindFirstChild("RE/Backpack/Equip")
+
+local MUSICAL_FISH_NAMES={"Treble Bass","DJ Spinopus","Musical Crab","Pufferflute","Stringed Grouper"}
+local SONGSTRESS_POS=Vector3.new(2069.2,-640.4,2471.7)
+local START_ZONE_POS=Vector3.new(634.7,327.1,-2058.5)
+local END_ZONE_POS=Vector3.new(1491.9,2596.2,-1726.7)
+
+local glideCard=questTab:CreateSection("Auto Gliding Full Quest (Unlock Above the Clouds)",2)
+local glideStatus=glideCard:CreateLabel("Auto Gliding: siap memeriksa status")
+local glideBar=glideCard:CreateProgress({Name="Auto Gliding · Progres Unlock Above the Clouds",Value=0,Max=100})
+local glideInfo=glideCard:CreateParagraph({Title="Alur Auto Gliding Full Quest",Content="1. Cek status unlock Above the Clouds & Hang Glider.\n2. Jika belum punya Treble Bass / belum selesai Aria_MusicalFish1: TP ke Shipwright Moosewood -> Spawn Kapal -> TP ke tengah zona Treble Bass -> Auto Fishing sampai dapat!\n3. Serahkan ke Mysterious Songstress (Underground Music Venue) untuk mendapat Hang Glider.\n4. Jalankan TimeTrial AboveTheClouds dari Castaway Cliffs melewati Section 1-6 sampai EndZone."})
+
+local function getPlayerData()
+    return glideDataCtrl and glideDataCtrl.PlayerDataReplicator and glideDataCtrl.PlayerDataReplicator.Data or nil
 end
-table.sort(masteryRodNames)
-local selectedMasteryRod=masteryRodNames[1] or "Flimsy Rod"
-local masteryCard=rodTab:CreateSection("Auto Rod Mastery",1)
-local masteryStatus=masteryCard:CreateLabel(masteryLibrary and "Mastery: siap" or "Mastery: katalog belum tersedia")
-local masteryMissionInfo=masteryCard:CreateParagraph({Title="Misi Rod Terpilih",Content="Pilih rod lalu tekan Check Misi."})
-local masteryDropdown=masteryCard:CreateDropdown({Name="Rod Mastery",Options=(#masteryRodNames>0 and masteryRodNames or {selectedMasteryRod}),Default=selectedMasteryRod,Flag="MasteryRod",Callback=function(name)
-    selectedMasteryRod=tostring(name or selectedMasteryRod)
+
+local function isAboveCloudsUnlocked()
+    local pd=getPlayerData()
+    if pd and type(pd.TimeTrials)=="table" and pd.TimeTrials.AboveTheClouds~=nil then return true end
+    if questShared then
+        local a,fin=pcall(function() return questShared:IsFinished(player,"Aria_ReachIsland") end)
+        local b,col=pcall(function() return questShared:IsRewardCollected(player,"Aria_ReachIsland") end)
+        if (a and fin==true) or (b and col==true) then return true end
+    end
+    return false
+end
+
+local function ownsItemOrTool(itemName)
+    local c=player.Character
+    local bp=player:FindFirstChildOfClass("Backpack")
+    if (c and c:FindFirstChild(itemName)) or (bp and bp:FindFirstChild(itemName)) then return true end
+    local inv=glideDataCtrl and glideDataCtrl.InventoryReplicator and glideDataCtrl.InventoryReplicator.Data and glideDataCtrl.InventoryReplicator.Data.Inventory
+    if type(inv)=="table" then
+        for _,e in pairs(inv) do
+            if type(e)=="table" and tostring(e.name)==itemName then return true end
+        end
+    end
+    return false
+end
+
+local function countFishInInventory(fishName)
+    local snap=fishingInventorySnapshot()
+    local total=0
+    for _,item in pairs(type(snap)=="table" and snap or {}) do
+        if item.name==fishName then total=total+(tonumber(item.count) or 1) end
+    end
+    return total
+end
+
+local function ownsHangGlider()
+    return ownsItemOrTool("Hang Glider")
+end
+
+local function equipInventoryItemByName(itemName)
+    local c=player.Character
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    local bp=player:FindFirstChildOfClass("Backpack")
+    if not (c and h) or h.Health<=0 then return nil end
+    local tool=(c:FindFirstChild(itemName)) or (bp and bp:FindFirstChild(itemName))
+    if not tool and bpEquipRE then
+        local inv=glideDataCtrl and glideDataCtrl.InventoryReplicator and glideDataCtrl.InventoryReplicator.Data and glideDataCtrl.InventoryReplicator.Data.Inventory
+        if type(inv)=="table" then
+            for k,e in pairs(inv) do
+                if type(e)=="table" and tostring(e.name)==itemName then
+                    pcall(function() bpEquipRE:FireServer(k) end)
+                    local dl=os.clock()+2.5
+                    repeat
+                        task.wait(0.15)
+                        tool=(c:FindFirstChild(itemName)) or (bp and bp:FindFirstChild(itemName))
+                    until tool or not alive() or os.clock()>=dl
+                    break
+                end
+            end
+        end
+    end
+    if tool and tool:IsA("Tool") then
+        if tool.Parent~=c then pcall(function() h:EquipTool(tool) end) task.wait(0.2) end
+        return tool
+    end
+    return nil
+end
+
+local function ariaQuestState(id)
+    if not questShared then return 1,false,false end
+    local a,st=pcall(function() return questShared:GetState(player,id) end)
+    local b,fin=pcall(function() return questShared:IsFinished(player,id) end)
+    local c,col=pcall(function() return questShared:IsRewardCollected(player,id) end)
+    return (a and tonumber(st) or 1),(b and fin==true),(c and col==true)
+end
+
+local function refreshGlideStatus()
+    local unlocked=isAboveCloudsUnlocked()
+    local hasHG=ownsHangGlider()
+    local tbCount=countFishInInventory("Treble Bass")
+    local st1,fin1=ariaQuestState("Aria_MusicalFish1")
+    local st2,fin2=ariaQuestState("Aria_MusicalFish2")
+    local text=string.format("Above the Clouds: %s | Hang Glider: %s | Treble Bass: %d | Quest1:%s Q2:%s",
+        unlocked and "✓ UNLOCKED" or "✗ TERKUNCI",
+        hasHG and "✓ ADA" or "✗ BELUM",
+        tbCount,
+        fin1 and "✓" or ("st"..tostring(st1)),
+        fin2 and "✓" or ("st"..tostring(st2)))
+    glideStatus:SetText(text)
+    glideBar:Set(unlocked and 100 or (hasHG and 55 or (tbCount>0 and 25 or 0)))
+    return unlocked,hasHG,tbCount
+end
+
+local function talkToSongstress(shouldContinue,maxSteps)
+    local c=player.Character
+    local root=c and c:FindFirstChild("HumanoidRootPart")
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    if not (c and root and h) or h.Health<=0 then return false,"karakter belum siap" end
+    if h.SeatPart then h.Sit=false task.wait(0.25) end
+    pcall(function() player:RequestStreamAroundAsync(SONGSTRESS_POS,6) end)
+    root.Anchored=true
+    c:PivotTo(CFrame.new(SONGSTRESS_POS+Vector3.new(-4,2,0)))
+    root.AssemblyLinearVelocity=Vector3.zero
+    pcall(function() player:RequestStreamAroundAsync(SONGSTRESS_POS,6) end)
+    task.wait(0.6)
+    root.Anchored=false
+    local npc
+    local dl=os.clock()+4
+    repeat
+        local npcs=workspace:FindFirstChild("world") and workspace.world:FindFirstChild("npcs")
+        for _,m in ipairs(npcs and npcs:GetDescendants() or {}) do
+            if m:IsA("Model") and m.Name=="Mysterious Songstress" then npc=m break end
+        end
+        if not npc then task.wait(0.25) end
+    until npc or not shouldContinue() or os.clock()>=dl
+    if not npc then return false,"NPC Mysterious Songstress belum termuat" end
+    local np=npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
+    if np then
+        c:PivotTo(CFrame.new(np.Position+Vector3.new(-3.8,1.5,0)))
+        root.AssemblyLinearVelocity=Vector3.zero
+        task.wait(0.2)
+    end
+    local pr=npc:FindFirstChildWhichIsA("ProximityPrompt",true)
+    if not pr then return false,"Prompt Mysterious Songstress tidak ditemukan" end
+    local function getRealOptions()
+        local pg=player:FindFirstChildOfClass("PlayerGui")
+        local optGui=pg and pg:FindFirstChild("options")
+        local sz=optGui and optGui:FindFirstChild("safezone")
+        if not (optGui and optGui.Enabled and sz) then return {} end
+        local rows={}
+        for _,row in ipairs(sz:GetChildren()) do
+            if row:IsA("GuiObject") and row.Visible and string.lower(row.Name)~="template" then
+                local btn=row:FindFirstChild("button") or row:FindFirstChildWhichIsA("GuiButton")
+                local lbl=row:FindFirstChild("text",true)
+                local txt=lbl and lbl:IsA("TextLabel") and lbl.Text:gsub("<[^>]+>","") or ""
+                if btn and txt~="" then table.insert(rows,{row=row.Name,btn=btn,text=txt}) end
+            end
+        end
+        table.sort(rows,function(a,b) return a.row<b.row end)
+        return rows
+    end
+    activatePrompt(pr)
+    task.wait(0.85)
+    for _=1,(maxSteps or 5) do
+        if not shouldContinue() then break end
+        local opts=getRealOptions()
+        if #opts==0 then break end
+        local pick=nil
+        for _,o in ipairs(opts) do
+            local lt=string.lower(o.text)
+            if not (lt:find("maybe later",1,true) or lt:find("nevermind",1,true) or lt:find("bye",1,true) or lt:find("no thanks",1,true)) then
+                pick=o break
+            end
+        end
+        pick=pick or opts[1]
+        if pick and type(firesignal)=="function" then
+            pcall(firesignal,pick.btn.MouseButton1Click)
+            pcall(firesignal,pick.btn.Activated)
+        end
+        task.wait(1.0)
+    end
+    return true
+end
+
+local function findTrebleBassZone()
+    local fishing=mobileSupport.getFishingZones()
+    if not fishing then return nil,false end
+    local zones=fishing:GetChildren()
+    -- 1. Live Fish Radar match for Treble Bass
+    for _,z in ipairs(zones) do
+        if z:IsA("BasePart") then
+            for _,lbl in ipairs(z:GetDescendants()) do
+                if lbl:IsA("TextLabel") and lbl.Text~="" and string.find(string.lower(lbl.Text:gsub("[%[%]]","")),"treble bass",1,true) then
+                    return z,true
+                end
+            end
+        end
+    end
+    -- 2. Direct name match for Treble Bass
+    for _,z in ipairs(zones) do
+        if z:IsA("BasePart") and string.find(string.lower(z.Name),"treble bass",1,true) then
+            return z,true
+        end
+    end
+    -- 3. Prefer open-water Moosewood Docks (Treble Bass From="Moosewood", avoids Moosewood Island landmass!)
+    local bestDocks,bestMoose
+    for _,z in ipairs(zones) do
+        if z:IsA("BasePart") then
+            local zn=string.lower(z.Name)
+            if string.find(zn,"moosewood docks",1,true) then
+                if not bestDocks or (z.Size.X*z.Size.Z > bestDocks.Size.X*bestDocks.Size.Z) then bestDocks=z end
+            elseif string.find(zn,"moosewood",1,true) and not string.find(zn,"pond",1,true) then
+                if not bestMoose or (z.Size.X*z.Size.Z > bestMoose.Size.X*bestMoose.Size.Z) then bestMoose=z end
+            end
+        end
+    end
+    if bestDocks then return bestDocks,false end
+    if bestMoose then return bestMoose,false end
+    return nil,false
+end
+
+local function farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.3) end
+    report("Belum punya Treble Bass -> ke Moosewood untuk memuat zona Treble Bass...",12)
+    local travel=getgenv().SNHubTeleportPlace
+    local zone,isRadar=findTrebleBassZone()
+    if not zone and type(travel)=="function" then
+        travel("Moosewood")
+        local dl=os.clock()+4.5
+        repeat
+            task.wait(0.25)
+            zone,isRadar=findTrebleBassZone()
+        until zone or not shouldContinue() or os.clock()>=dl
+    end
+    if not zone then return false,"zona ikan Treble Bass (Moosewood) belum termuat" end
+    pcall(function() player:RequestStreamAroundAsync(zone.Position,6) end)
+    task.wait(0.35)
+    local topY=zone.Position.Y+zone.Size.Y/2
+    local wp=RaycastParams.new()
+    wp.FilterType=Enum.RaycastFilterType.Include
+    wp.FilterDescendantsInstances={workspace.Terrain}
+    wp.IgnoreWater=false
+    local gp=RaycastParams.new()
+    gp.FilterType=Enum.RaycastFilterType.Exclude
+    gp.FilterDescendantsInstances={player.Character,zone}
+    gp.IgnoreWater=true
+    gp.RespectCanCollide=true
+    local waterPos=Vector3.new(zone.Position.X,topY,zone.Position.Z)
+    local rx,rz=math.min(zone.Size.X*0.35,90),math.min(zone.Size.Z*0.35,90)
+    for _,off in ipairs({Vector2.zero,Vector2.new(rx,0),Vector2.new(-rx,0),Vector2.new(0,rz),Vector2.new(0,-rz),Vector2.new(-rx,rz),Vector2.new(-rx,-rz)}) do
+        local sx,sz=zone.Position.X+off.X,zone.Position.Z+off.Y
+        local wHit=workspace:Raycast(Vector3.new(sx,topY+14,sz),Vector3.new(0,-50,0),wp)
+        if wHit and wHit.Material==Enum.Material.Water and not workspace:Raycast(wHit.Position+Vector3.new(0,1.5,0),Vector3.new(0,20,0),gp) then
+            waterPos=wHit.Position
+            break
+        end
+    end
+    local targetSpec={
+        Zone=zone,
+        Name=zone.Name,
+        Position=zone.Position,
+        Size=zone.Size,
+        WaterPos=waterPos,
+        LookPos=waterPos+Vector3.new(18,0,0),
+    }
+    report("Ke NPC Shipwright Moosewood -> Spawn Kapal -> TP ke tengah zona Treble Bass ("..zone.Name..")...",20)
+    local route=getgenv().SNHubMasteryRoute
+    if type(route)~="function" then return false,"rute kapal Moosewood belum siap" end
+    local okB,whyB=route(targetSpec)
+    if not okB then return false,"gagal rute kapal Treble Bass: "..tostring(whyB) end
+
+    -- Equip rod & activate Auto Fishing + Auto Full Reel Bar right in the center of Treble Bass zone!
+    equipRod()
+    snapFishFilter.enabled=false
+    perfectCastChance=100
+    failFishingChance=0
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+    if SN.Flags.InstantCast and not SN.Flags.InstantCast:Get() then SN.Flags.InstantCast:Set(true) end
+    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then task.spawn(function() SN.Flags.InstantShake:Set(true) end) end
+    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+    selectedZone="Current Spot"
+    zoneDropdown:Set("Current Spot",true)
+    if SN.Flags.FishingZone then SN.Flags.FishingZone:Set("Current Spot",true) end
+    if not autoFishingToggle:Get() then
+        task.spawn(function() autoFishingToggle:Set(true) end)
+        local wOn=os.clock()+1.5
+        repeat task.wait(0.05) until autoFishingToggle:Get() or not shouldContinue() or os.clock()>=wOn
+    end
+
+    local beforeTB=countFishInInventory("Treble Bass")
+    report("Auto Fishing di tengah zona "..zone.Name..(isRadar and " [Radar]" or "").." sampai dapat Treble Bass...",28)
+    while shouldContinue() do
+        if type(getgenv().SNHubKeepMasteryBoat)=="function" then pcall(getgenv().SNHubKeepMasteryBoat,targetSpec) end
+        local nowTB=countFishInInventory("Treble Bass")
+        local _,fin1=ariaQuestState("Aria_MusicalFish1")
+        if nowTB>beforeTB or fin1 or ownsHangGlider() then
+            if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.3) end
+            return true,"Berhasil mendapatkan Treble Bass!"
+        end
+        if not autoFishingToggle:Get() then
+            task.spawn(function() autoFishingToggle:Set(true) end)
+        end
+        task.wait(1)
+    end
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+    return false,"dihentikan saat memancing Treble Bass"
+end
+
+local function runAboveCloudsTimeTrial(shouldContinue,report)
+    if not glideTTC then return false,"TimeTrialController belum tersedia" end
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.3) end
+    local c=player.Character
+    local root=c and c:FindFirstChild("HumanoidRootPart")
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    if not (c and root and h) or h.Health<=0 then return false,"karakter belum siap" end
+    if h.SeatPart then h.Sit=false task.wait(0.25) end
+
+    -- End any stale trial cleanly
+    pcall(function() glideTTC:EndTrial("AboveTheClouds",false) end)
+    if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
+    task.wait(0.3)
+
+    report("Menuju Castaway Cliffs StartZone & memasang Hang Glider...",58)
+    local glider=equipInventoryItemByName("Hang Glider") or equipInventoryItemByName("Elite Glider") or equipInventoryItemByName("Advanced Glider")
+    if not glider then return false,"tidak ada Hang Glider / Glider di akun" end
+
+    -- Stream Castaway Cliffs StartZone safely
+    local atc=workspace:FindFirstChild("TimeTrials") and workspace.TimeTrials:FindFirstChild("AboveTheClouds")
+    if not atc then return false,"TimeTrials.AboveTheClouds tidak ditemukan" end
+    root.Anchored=true
+    c:PivotTo(CFrame.new(START_ZONE_POS+Vector3.new(0,14,0)))
+    root.AssemblyLinearVelocity=Vector3.zero
+    pcall(function() player:RequestStreamAroundAsync(START_ZONE_POS,6) end)
+    local startZone=atc:FindFirstChild("StartZone")
+    local dlS=os.clock()+5
+    while not startZone and shouldContinue() and os.clock()<dlS do
+        task.wait(0.2)
+        startZone=atc:FindFirstChild("StartZone")
+    end
+    if not startZone then root.Anchored=false return false,"StartZone AboveTheClouds belum termuat" end
+
+    -- Keep character airborne with Hang Glider active so TimeTrialController:IsValid() stays TRUE!
+    local glideSpeed=135
+    local function keepAirborneStep(pos,lookAtPos)
+        if glider and glider.Parent~=c and h.Health>0 then pcall(function() h:EquipTool(glider) end) end
+        local cf=lookAtPos and (lookAtPos-pos).Magnitude>1 and CFrame.lookAt(pos,lookAtPos) or CFrame.new(pos)
+        c:PivotTo(cf)
+        root.AssemblyLinearVelocity=Vector3.new(0,0.5,0)
+        root.AssemblyAngularVelocity=Vector3.zero
+        if h:GetState()~=Enum.HumanoidStateType.Freefall then
+            pcall(function() h:ChangeState(Enum.HumanoidStateType.Freefall) end)
+        end
+    end
+    local function glideToPoint(destPos,speedOverride)
+        local spd=speedOverride or glideSpeed
+        local cur=root.Position
+        local totalDist=(destPos-cur).Magnitude
+        local duration=math.clamp(totalDist/math.max(spd,40),0.25,18)
+        local tStart=os.clock()
+        while shouldContinue() do
+            local alpha=math.clamp((os.clock()-tStart)/duration,0,1)
+            local pos=cur:Lerp(destPos,alpha)
+            keepAirborneStep(pos,destPos)
+            if alpha>=1 then break end
+            RunService.Heartbeat:Wait()
+        end
+    end
+
+    root.Anchored=false
+    keepAirborneStep(startZone.Position+Vector3.new(0,12,0),END_ZONE_POS)
+    pcall(function() glider:Activate() end)
+    task.wait(0.25)
+
+    -- Start the AboveTheClouds TimeTrial!
+    if not glideTTC.ActiveTrialName then
+        pcall(function() glideTTC:StartTrial("AboveTheClouds") end)
+    end
+    local dlLoad=os.clock()+6
+    while shouldContinue() and not glideTTC.ActiveTrialStreamed and os.clock()<dlLoad do
+        keepAirborneStep(startZone.Position+Vector3.new(0,12,0),END_ZONE_POS)
+        RunService.Heartbeat:Wait()
+    end
+    if not glideTTC.ActiveTrialStreamed then
+        return false,"Server menolak start Gliding Challenge — pastikan Hang Glider sudah terbuka dari Mysterious Songstress"
+    end
+
+    -- Glide sequentially through Sections 1 -> 2 -> 3 -> 4 -> 5 -> 6!
+    for sec=1,6 do
+        if not shouldContinue() then
+            pcall(function() glideTTC:EndTrial("AboveTheClouds",false) end)
+            return false,"Auto Gliding dihentikan"
+        end
+        report(string.format("Auto Gliding: melewati Section %d/6 (Timer %.1fs)...",sec,tonumber(glideTTC.ActiveTrialTimer) or 0),60+sec*5)
+        local targetTrigger
+        local loaded=atc:FindFirstChild("LoadedSections")
+        local secModel=loaded and loaded:FindFirstChild(tostring(sec))
+        if secModel then
+            for _,d in ipairs(secModel:GetDescendants()) do
+                if d:IsA("BasePart") and (CollectionService:HasTag(d,"TimeTrial/LoadNextSection") or d:GetAttribute("SectionName")~=nil) then
+                    targetTrigger=d break
+                end
+            end
+            -- Collect intermediate ring/boost waypoints along this section first so flight path looks smooth!
+            local waypoints={}
+            for _,d in ipairs(secModel:GetDescendants()) do
+                if d:IsA("BasePart") and d~=targetTrigger then
+                    local ln=string.lower(d.Name)
+                    if ln:find("ring",1,true) or ln:find("hoop",1,true) or ln:find("boost",1,true) then
+                        table.insert(waypoints,d.Position)
+                    end
+                end
+            end
+            table.sort(waypoints,function(a,b) return (a-root.Position).Magnitude < (b-root.Position).Magnitude end)
+            for idx=1,math.min(3,#waypoints) do
+                if not shouldContinue() then break end
+                glideToPoint(waypoints[idx],160)
+            end
+        end
+        if targetTrigger then
+            pcall(function() player:RequestStreamAroundAsync(targetTrigger.Position,5) end)
+            glideToPoint(targetTrigger.Position,145)
+            task.wait(0.2)
+            local nextName=tostring(targetTrigger:GetAttribute("SectionName") or (sec+1))
+            if not glideTTC:IsSectionLoaded(nextName) then
+                pcall(function() glideTTC:LoadSection(nextName) end)
+            end
+        elseif sec<6 then
+            local nextName=tostring(sec+1)
+            if not glideTTC:IsSectionLoaded(nextName) then
+                pcall(function() glideTTC:LoadSection(nextName) end)
+            end
+        end
+    end
+
+    -- Ensure Section 6 is loaded (EndZone RequireSection=6!)
+    if not glideTTC:IsSectionLoaded("6") then
+        pcall(function() glideTTC:LoadSection("6") end)
+        task.wait(0.25)
+    end
+
+    -- Glide smoothly to EndZone (Above the Clouds) & maintain realistic >=10s clear timer!
+    report("Auto Gliding: menuju EndZone Above the Clouds...",92)
+    pcall(function() player:RequestStreamAroundAsync(END_ZONE_POS,6) end)
+    local endZone=atc:FindFirstChild("EndZone")
+    local endPos=endZone and endZone.Position or END_ZONE_POS
+    glideToPoint(endPos+Vector3.new(0,18,0),155)
+    while shouldContinue() and (tonumber(glideTTC.ActiveTrialTimer) or 0)<10 do
+        keepAirborneStep(endPos+Vector3.new(0,18,0),endPos)
+        RunService.Heartbeat:Wait()
+    end
+    -- Touch EndZone to finish & unlock Above the Clouds!
+    report("Auto Gliding: menyentuh EndZone untuk konfirmasi unlock...",96)
+    glideToPoint(endPos,120)
+    task.wait(0.45)
+    if glideTTC.ActiveTrialName=="AboveTheClouds" then
+        pcall(function() glideTTC:EndTrial("AboveTheClouds",true) end)
+    end
+    local dlFin=os.clock()+3.5
+    repeat task.wait(0.25) until isAboveCloudsUnlocked() or not shouldContinue() or os.clock()>=dlFin
+    if isAboveCloudsUnlocked() then
+        report("Gliding Challenge SELESAI! Above the Clouds terbuka!",100)
+        return true,"Above the Clouds berhasil dibuka!"
+    end
+    return true,"Gliding Challenge selesai (EndZone disentuh)"
+end
+
+local function runAutoGlidingFullQuest(shouldContinue,externalCb)
+    local function report(msg,pct)
+        glideStatus:SetText("Auto Gliding: "..tostring(msg))
+        if pct then glideBar:Set(math.clamp(pct,0,100)) end
+        if type(externalCb)=="function" then pcall(externalCb,msg,pct) end
+    end
+    if isAboveCloudsUnlocked() then
+        report("Above the Clouds sudah terbuka!",100)
+        return true,"Above the Clouds sudah terbuka"
+    end
+
+    -- Stage 1: Ensure Hang Glider / AboveTheClouds TimeTrial is unlocked via Mysterious Songstress + Treble Bass!
+    local canStartTrial=ownsHangGlider()
+    if not canStartTrial and trialReqRF then
+        local okReq,resReq=pcall(function() return trialReqRF:InvokeServer("AboveTheClouds") end)
+        if okReq and resReq==true then
+            canStartTrial=true
+            if trialEndRE then pcall(function() trialEndRE:FireServer("AboveTheClouds",false,0) end) end
+        end
+    end
+
+    if not canStartTrial then
+        local attempts=0
+        while shouldContinue() and not ownsHangGlider() and attempts<4 do
+            attempts+=1
+            local st1,fin1=ariaQuestState("Aria_MusicalFish1")
+            local st2,fin2=ariaQuestState("Aria_MusicalFish2")
+            if st1==1 and not fin1 then
+                report("Berbicara ke Mysterious Songstress (mengambil quest Pinion's Aria)...",8)
+                local okT,whyT=talkToSongstress(shouldContinue,5)
+                if not okT then return false,whyT end
+                task.wait(0.5)
+            end
+            st1,fin1=ariaQuestState("Aria_MusicalFish1")
+            -- Check if player has Treble Bass; if NOT, go to Moosewood Shipwright -> Spawn Boat -> TP to Treble Bass zone -> Auto Fish!
+            local tbCount=countFishInInventory("Treble Bass")
+            if tbCount==0 or (st1==2 and not fin1 and attempts>=2) then
+                local okF,whyF=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+                if not okF then return false,whyF end
+            end
+            -- Equip Treble Bass (or any owned musical fish) & demonstrate/turn in to Mysterious Songstress!
+            report("Menyerahkan / mendemonstrasikan Treble Bass ke Mysterious Songstress...",42)
+            local mTool
+            for _,mName in ipairs(MUSICAL_FISH_NAMES) do
+                mTool=equipInventoryItemByName(mName)
+                if mTool then break end
+            end
+            local okT2,whyT2=talkToSongstress(shouldContinue,6)
+            if not okT2 then return false,whyT2 end
+            if mTool and mTool.Parent==player.Character then
+                pcall(function() mTool:Activate() end)
+                task.wait(0.5)
+                talkToSongstress(shouldContinue,4)
+            end
+            task.wait(0.6)
+            if ownsHangGlider() then break end
+            -- If Aria_MusicalFish1 still needs a freshly caught Treble Bass (inventory already had an old one), farm one now!
+            st1,fin1=ariaQuestState("Aria_MusicalFish1")
+            if st1==2 and not fin1 then
+                local okF2,whyF2=farmTrebleBassWithMoosewoodBoat(shouldContinue,report)
+                if not okF2 then return false,whyF2 end
+            end
+        end
+        if not ownsHangGlider() then
+            return false,"Hang Glider belum diterima dari Mysterious Songstress"
+        end
+        report("Hang Glider diterima! Melanjutkan ke Gliding Challenge AboveTheClouds...",55)
+    end
+
+    -- Stage 2: Complete the 6-Section Gliding Challenge from Castaway Cliffs -> EndZone Above the Clouds!
+    return runAboveCloudsTimeTrial(shouldContinue,report)
+end
+
+glideCard:CreateButton({Name="Check Status Gliding & Hang Glider",Callback=function()
+    local u,hg,tb=refreshGlideStatus()
+    SN:Notify({Title="Status Gliding",Content=string.format("Above the Clouds: %s | Hang Glider: %s | Treble Bass: %d",u and "Terbuka" or "Terkunci",hg and "Ada" or "Belum",tb),Duration=5})
 end})
+glideCard:CreateButton({Name="Farm Treble Bass (Kapal Moosewood)",Callback=function()
+    task.spawn(function()
+        local ok,msg=farmTrebleBassWithMoosewoodBoat(alive,function(m,p) glideStatus:SetText("Treble Bass: "..tostring(m)) if p then glideBar:Set(p) end end)
+        SN:Notify({Title="Farm Treble Bass",Content=tostring(msg),Duration=5})
+        refreshGlideStatus()
+    end)
+end})
+glideCard:CreateToggle({Name="Auto Gliding Full Quest (Unlock Above the Clouds)",Default=false,Flag="AutoGlidingFullQuest",Callback=function(on,active)
+    if not on then
+        if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+        glideStatus:SetText("Auto Gliding: OFF")
+        return
+    end
+    local ok,msg=runAutoGlidingFullQuest(function() return active() and alive() end)
+    SN:Notify({Title="Auto Gliding Full Quest",Content=tostring(msg),Duration=6})
+    refreshGlideStatus()
+    if alive() and SN.Flags.AutoGlidingFullQuest and SN.Flags.AutoGlidingFullQuest:Get() then
+        SN.Flags.AutoGlidingFullQuest:Set(false,true)
+    end
+end})
+getgenv().SNHubIsAboveCloudsUnlocked=isAboveCloudsUnlocked
+getgenv().SNHubRunAutoGliding=runAutoGlidingFullQuest
+getgenv().SNHubFarmTrebleBass=farmTrebleBassWithMoosewoodBoat
+pcall(refreshGlideStatus)
+end)();
+
+(function()
+local masteryLibrary,masteryDataCtrl
+pcall(function() masteryLibrary=mobileSupport.requireIsolated(RS.shared.modules.library.rods.mastery) end)
+pcall(function() masteryDataCtrl=mobileSupport.requireIsolated(RS.client.legacyControllers.DataController) end)
+local masteryData=masteryLibrary and masteryLibrary.Mastery or {}
+local FOCUS_MASTERY_RODS={"Fabulous Rod","Black Fairy","Halibut Harpoon"}
+local selectedMasteryRod=FOCUS_MASTERY_RODS[1]
+local masteryTargetMode="Selected Rod"
+local masteryCard=rodTab:CreateSection("Auto Rod Mastery (Fabulous · Black Fairy · Halibut)",1)
+local masteryStatus=masteryCard:CreateLabel(masteryLibrary and "Mastery: siap (Fokus 3 Rod)" or "Mastery: katalog belum tersedia")
+local masteryBar=masteryCard:CreateProgress({Name="Auto Mastery · Progres Quest Rod",Value=0,Max=4})
+local masteryObjBar=masteryCard:CreateProgress({Name="Auto Mastery · Progres Objektif Aktif",Value=0,Max=100})
+local masteryMissionInfo=masteryCard:CreateParagraph({Title="Daftar Quest Mastery Rod Terpilih",Content="Pilih rod (Fabulous Rod / Black Fairy / Halibut Harpoon) lalu tekan Check Misi."})
+
 local masteryLoadRF=net:FindFirstChild("RF/Mastery/LoadQuests")
 local masteryClaimRE=net:FindFirstChild("RE/Mastery/ClaimQuest")
 local masteryCompleteRE=net:FindFirstChild("RE/Mastery/Complete")
+local rodEquipRF=net:FindFirstChild("RF/Rod/Equip")
+local accessoryToggleRF=net:FindFirstChild("RF/AccessoryService/ToggleAccessory")
+local companionEquipRF=net:FindFirstChild("RF/Companion/Equip")
+
 local function masteryList(value)
     if type(value)=="string" and value~="" then return {value} end
     local result={}
     if type(value)=="table" then for _,item in ipairs(value) do if type(item)=="string" and item~="" then table.insert(result,item) end end end
     return result
 end
+
+local function masteryOwnsRod(name)
+    if ownedRod(name) then return true end
+    local pd=masteryDataCtrl and masteryDataCtrl.PlayerDataReplicator and masteryDataCtrl.PlayerDataReplicator.Data
+    if pd and pd.Rods and pd.Rods[name]~=nil then return true end
+    local c=player.Character
+    local bp=player:FindFirstChildOfClass("Backpack")
+    if (c and c:FindFirstChild(name)) or (bp and bp:FindFirstChild(name)) then return true end
+    return false
+end
+
+local function equipMasteryRod(rodName)
+    if not masteryOwnsRod(rodName) then return false,"Rod "..tostring(rodName).." belum dimiliki di akun ini" end
+    preferredRod=rodName
+    local function findTool()
+        local c=player.Character
+        local bp=player:FindFirstChildOfClass("Backpack")
+        local t=(c and c:FindFirstChild(rodName)) or (bp and bp:FindFirstChild(rodName))
+        return (t and t:IsA("Tool") and t:FindFirstChild("values")) and t or nil
+    end
+    local tool=findTool()
+    if not tool and rodEquipRF then
+        pcall(function() rodEquipRF:InvokeServer(rodName) end)
+        local deadline=os.clock()+5
+        repeat
+            task.wait(0.15)
+            tool=findTool()
+        until tool or not alive() or os.clock()>=deadline
+    end
+    if not tool then return false,"Rod "..tostring(rodName).." gagal dipanggil ke backpack" end
+    local c=player.Character
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    if h and h.Health>0 and tool.Parent~=c then
+        pcall(function() h:EquipTool(tool) end)
+        task.wait(0.2)
+    end
+    return true
+end
+
+local function unequipCompanionsAndGloves()
+    local GLOVES={"Angler's Glove","Inferno Gloves","Lucky Gloves","Voided Glove","Winter Gloves"}
+    local pd=masteryDataCtrl and masteryDataCtrl.PlayerDataReplicator and masteryDataCtrl.PlayerDataReplicator.Data
+    local eqAcc=pd and pd.EquippedAccessories
+    if type(eqAcc)=="table" and accessoryToggleRF then
+        for _,g in ipairs(GLOVES) do
+            if eqAcc[g]==true then
+                pcall(function() accessoryToggleRF:InvokeServer(g) end)
+                task.wait(0.15)
+            end
+        end
+    end
+    if companionEquipRF and pd and pd.Companions and pd.Companions.Equipped and pd.Companions.Equipped~="" then
+        pcall(function() companionEquipRF:InvokeServer(nil) end)
+        pcall(function() companionEquipRF:InvokeServer("") end)
+        task.wait(0.15)
+    end
+end
+
 local function masteryQuestsFor(name)
     local result={}
     for key,quest in pairs(masteryData[name] and masteryData[name].Quests or {}) do
@@ -7376,25 +8415,127 @@ local function masteryQuestsFor(name)
     end)
     return result
 end
-local function masteryProgress(key)
-    local id="Mastery/"..key
+
+-- Exact game format verified via RodMasteryEquipment: "{rodName}/{key}-MASTERY"
+local function masteryQuestId(rodName,key)
+    return tostring(rodName).."/"..tostring(key).."-MASTERY"
+end
+
+local function masteryProgress(rodName,key)
+    local id=masteryQuestId(rodName,key)
     local a,finished=pcall(function() return questShared:IsFinished(player,id) end)
     local b,collected=pcall(function() return questShared:IsRewardCollected(player,id) end)
     local c,value=pcall(function() return questShared:GetObjectiveValue(player,id,1) end)
-    return a and finished==true,b and collected==true,c and tonumber(value) or 0
+    local d,state=pcall(function() return questShared:GetState(player,id) end)
+    return (a and finished==true),(b and collected==true),(c and tonumber(value) or 0),(d and tonumber(state) or 1)
 end
-local function masteryInventoryCount(names,mutation)
+
+local function masteryInventoryCount(names,mutation,shinyOnly,sparklingOnly)
+    local invApi=getgenv().SNHubInventory
+    if invApi and type(invApi.CountFish)=="function" then
+        local total=invApi.CountFish(names,{mutation=mutation,shiny=shinyOnly,sparkling=sparklingOnly})
+        return total
+    end
     local snapshot=fishingInventorySnapshot()
     local total=0
     for _,item in pairs(type(snapshot)=="table" and snapshot or {}) do
         local fishOk=#names==0
-        for _,name in ipairs(names) do if item.name==name then fishOk=true break end end
-        local mutationOk=not mutation or string.lower(item.mutation)==string.lower(tostring(mutation))
-        if fishOk and mutationOk then total=total+(tonumber(item.count) or 1) end
+        for _,name in ipairs(names) do if string.lower(tostring(item.name or ""))==string.lower(tostring(name)) then fishOk=true break end end
+        local mutOk=not mutation or string.lower(tostring(item.mutation or ""))==string.lower(tostring(mutation))
+        local shOk=(not shinyOnly) or item.shiny==true
+        local spOk=(not sparklingOnly) or item.sparkling==true
+        if fishOk and mutOk and shOk and spOk then total=total+(tonumber(item.count) or 1) end
     end
     return total
 end
-local function masteryGoalText(goal)
+
+-- Specialized Quest Plans for Fabulous Rod, Black Fairy, and Halibut Harpoon
+local MASTERY_QUEST_PLANS={
+    FabulousRod1={
+        desc="Tangkap 3 Fabulous Colossal Ethereal Dragon (Luminescent Cavern)",
+        fish={"Colossal Ethereal Dragon"},
+        locations={"Luminescent Cavern"},
+        mutation="Fabulous",
+        underground=true
+    },
+    FabulousRod2={
+        desc="Tangkap 10 ikan Shiny + Sparkling dengan Fabulous Rod",
+        fish={},
+        locations={"North Pole","Moosewood","Ocean"},
+        shiny=true,sparkling=true
+    },
+    FabulousRod3={
+        desc="Tangkap 100 Fabulous Perfect Catch (Celestial Koi / Starlit Weaver / Aurora Trout · Malam)",
+        fish={"Aurora Trout","Celestial Koi","Starlit Weaver"},
+        locations={"Cryogenic Canal","Sunken Depths","Ethereal Abyss"},
+        mutation="Fabulous",
+        perfect=true,
+        preferNight=true,
+        underground=true
+    },
+    BlackFairy1={
+        desc="Tangkap 88 Guiltbound Harmonic Dove (Above the Clouds)",
+        fish={"Harmonic Dove"},
+        locations={"Above the Clouds"},
+        mutation="Guiltbound",
+        underground=true,
+        autoKnife=true
+    },
+    BlackFairy2={
+        desc="Tangkap 1 Purgatorial Wyvern (Above the Clouds)",
+        fish={"Wyvern"},
+        locations={"Above the Clouds"},
+        mutation="Purgatorial",
+        underground=true,
+        autoKnife=true
+    },
+    BlackFairy3={
+        desc="Dapatkan 888,000+ C$ dari Lost Soul Orbs pada 1 ikan (8x) — target ikan bernilai tinggi / Hunt Boss",
+        fish={"Scylla","Megalodon","Kraken","Wyvern","Colossal Ethereal Dragon"},
+        locations={"Above the Clouds","Luminescent Cavern","Ocean"},
+        highValueHunt=true,
+        autoKnife=true
+    },
+    BlackFairy4={
+        desc="Hit Soul Judgment Knife 188 kali (Auto Perfect Hit Knife aktif otomatis!)",
+        fish={},
+        locations={"Above the Clouds","Moosewood","Ocean"},
+        autoKnife=true,
+        knifeFarm=true
+    },
+    HalibutHarpoon1={
+        desc="Tangkap 5 ikan Limited (500 Suggestions: I'm blue on special occasions)",
+        fish={},
+        locations={"North Pole","Winter Village","Moosewood"},
+        rarities={"Limited","Limited+"}
+    },
+    HalibutHarpoon2={
+        desc="Tangkap 3 varian Hadal Halibut: Halibut (Ocean), Greenland Halibut (Boreal Pines), Hoarfrost Halibut (Challenger's Deep)",
+        halibutTrio={
+            {fish="Halibut",location="Ocean",underground=false},
+            {fish="Greenland Halibut",location="Boreal Pines",underground=false},
+            {fish="Hoarfrost Halibut",location="Challenger's Deep",underground=true}
+        },
+        mutation="Hadal"
+    },
+    HalibutHarpoon3={
+        desc="Tangkap 1 Hadal Wyvern (Above the Clouds / Wyvern Hunt)",
+        fish={"Wyvern"},
+        locations={"Above the Clouds"},
+        mutation="Hadal",
+        underground=true
+    },
+    HalibutHarpoon4={
+        desc="Selesaikan Terminus Challenge tanpa Companion & Gloves (otomatis lepas Companion & Gloves + reel 0% gagal)",
+        terminus=true,
+        locations={"Ocean","Moosewood"}
+    }
+}
+
+local function masteryGoalText(entry)
+    local plan=MASTERY_QUEST_PLANS[entry.key]
+    if plan and plan.desc then return plan.desc end
+    local goal=entry.quest.Goal
     if type(goal)~="table" then return "goal tidak tersedia" end
     local names,rarities=masteryList(goal[3]),masteryList(goal[4])
     local attrs=type(goal[5])=="table" and goal[5] or {}
@@ -7402,256 +8543,670 @@ local function masteryGoalText(goal)
     if #names>0 then table.insert(text,table.concat(names," / ")) end
     if #rarities>0 then table.insert(text,"rarity "..table.concat(rarities,"/")) end
     if attrs.Mutation then table.insert(text,"mutation "..tostring(attrs.Mutation)) end
+    if attrs.Shiny then table.insert(text,"Shiny") end
+    if attrs.Sparkling then table.insert(text,"Sparkling") end
     if attrs.Perfect then table.insert(text,"Perfect Catch") end
     return table.concat(text," · ")
 end
-local findMasteryZone
-local function refreshMasteryMissions()
-    local entries=masteryQuestsFor(selectedMasteryRod)
-    if #entries==0 then masteryMissionInfo:SetContent("Katalog misi untuk rod ini belum tersedia.") return false end
-    local lines={}
-    for _,entry in ipairs(entries) do
-        local finished,collected,progress=masteryProgress(entry.key)
-        local goal=entry.quest.Goal or {}
-        local need=tonumber(goal[2]) or 1
-        local names=masteryList(goal[3])
-        local attrs=type(goal[5])=="table" and goal[5] or {}
-        local zone,radar,source=findMasteryZone and findMasteryZone(names,attrs)
-        local location=zone and (zone.Name..(radar and " · radar" or " · "..tostring(source))) or tostring(source or "zona belum termuat")
-        local marker=collected and "✓ CLAIMED" or finished and "✓ READY" or "• ACTIVE"
-        table.insert(lines,string.format("%s %s · %d/%d · tas cocok %d\n%s\nZona: %s",marker,tostring(entry.quest.Name or entry.key),math.min(progress,need),need,masteryInventoryCount(names,attrs.Mutation),masteryGoalText(goal),location))
+
+local function findLoadedZone(fishNames,locationNames)
+    local fishing=mobileSupport.getFishingZones()
+    if not fishing then return nil,false,"zona belum termuat" end
+    local zones=fishing:GetChildren()
+    -- 1. Live Fish Radar match
+    for _,z in ipairs(zones) do
+        if z:IsA("BasePart") then
+            for _,fname in ipairs(fishNames or {}) do
+                for _,lbl in ipairs(z:GetDescendants()) do
+                    if lbl:IsA("TextLabel") and lbl.Text~="" and string.find(string.lower(lbl.Text:gsub("[%[%]]","")),string.lower(fname),1,true) then
+                        return z,true,"radar ("..fname..")"
+                    end
+                end
+            end
+        end
     end
-    masteryMissionInfo:SetContent(table.concat(lines,"\n\n"))
+    -- 2. Active Hunt/Event match for target fish name
+    for _,fname in ipairs(fishNames or {}) do
+        local lf=string.lower(fname)
+        for _,z in ipairs(zones) do
+            if z:IsA("BasePart") and string.find(string.lower(z.Name),lf,1,true) then
+                return z,true,"zona event ("..z.Name..")"
+            end
+        end
+    end
+    -- 3. Direct location match
+    for _,loc in ipairs(locationNames or {}) do
+        local ll=string.lower(loc)
+        local best
+        for _,z in ipairs(zones) do
+            if z:IsA("BasePart") then
+                local zn=string.lower(z.Name)
+                if zn==ll or string.find(zn,ll,1,true) or string.find(ll,zn,1,true) then
+                    if not best or z.Size.X*z.Size.Z>best.Size.X*best.Size.Z then best=z end
+                end
+            end
+        end
+        if best then return best,false,best.Name end
+    end
+    -- 4. Catalog fish.From match
+    for _,fname in ipairs(fishNames or {}) do
+        local fish=library and library.fish and library.fish[fname]
+        for _,origin in ipairs(fish and masteryList(fish.From) or {}) do
+            local lo=string.lower(origin)
+            for _,z in ipairs(zones) do
+                if z:IsA("BasePart") and (string.lower(z.Name)==lo or string.find(string.lower(z.Name),lo,1,true)) then
+                    return z,false,origin
+                end
+            end
+        end
+    end
+    return nil,false,"belum termuat di area saat ini"
+end
+
+local masteryPlatform=nil
+local activeMasterySpot=nil
+local function clearMasteryPlatform()
+    if masteryPlatform then
+        pcall(function() masteryPlatform:Destroy() end)
+        masteryPlatform=nil
+    end
+end
+
+local function findWaterSurfaceInZone(zone)
+    if not (zone and zone:IsA("BasePart")) then return nil,nil end
+    local waterParts={workspace.Terrain}
+    for _,part in ipairs(CollectionService:GetTagged("PartWater")) do
+        if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(waterParts,part) end
+    end
+    local wp=RaycastParams.new()
+    wp.FilterType=Enum.RaycastFilterType.Include
+    wp.FilterDescendantsInstances=waterParts
+    wp.IgnoreWater=false
+    local ignore={player.Character,zone}
+    if masteryPlatform then table.insert(ignore,masteryPlatform) end
+    local boatsFolder=workspace:FindFirstChild("active") and workspace.active:FindFirstChild("boats")
+    if boatsFolder then table.insert(ignore,boatsFolder) end
+    local gp=RaycastParams.new()
+    gp.FilterType=Enum.RaycastFilterType.Exclude
+    gp.FilterDescendantsInstances=ignore
+    gp.IgnoreWater=true
+    gp.RespectCanCollide=true
+    local topY=zone.Position.Y+zone.Size.Y/2
+    local rx=math.min(zone.Size.X*0.38,60)
+    local rz=math.min(zone.Size.Z*0.38,60)
+    local function probeWater(x,z)
+        -- Start only 12 studs above zone top so cavern roofs are NEVER hit
+        local hit=workspace:Raycast(Vector3.new(x,topY+12,z),Vector3.new(0,-math.max(zone.Size.Y+40,80),0),wp)
+        if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
+            return hit.Position
+        end
+        return nil
+    end
+    local function hasClearHeadroom(waterPos,minGap)
+        if workspace:Raycast(waterPos+Vector3.new(0,1.5,0),Vector3.new(0,minGap,0),gp) then return false end
+        for _,off in ipairs({Vector3.new(5,0,0),Vector3.new(-5,0,0),Vector3.new(0,0,5),Vector3.new(0,0,-5)}) do
+            if workspace:Raycast(waterPos+off+Vector3.new(0,6,0),Vector3.new(0,-5,0),gp) then return false end
+        end
+        return true
+    end
+    -- Always prioritize DEAD CENTER of the fish zone first, then tight concentric rings around center!
+    local samples={
+        Vector2.new(zone.Position.X,zone.Position.Z),
+        Vector2.new(zone.Position.X,zone.Position.Z+rz*0.14),
+        Vector2.new(zone.Position.X,zone.Position.Z-rz*0.14),
+        Vector2.new(zone.Position.X+rx*0.14,zone.Position.Z),
+        Vector2.new(zone.Position.X-rx*0.14,zone.Position.Z),
+        Vector2.new(zone.Position.X,zone.Position.Z+rz*0.32),
+        Vector2.new(zone.Position.X,zone.Position.Z-rz*0.32),
+        Vector2.new(zone.Position.X+rx*0.32,zone.Position.Z),
+        Vector2.new(zone.Position.X-rx*0.32,zone.Position.Z),
+        Vector2.new(zone.Position.X+rx*0.35,zone.Position.Z+rz*0.35),
+        Vector2.new(zone.Position.X-rx*0.35,zone.Position.Z+rz*0.35),
+        Vector2.new(zone.Position.X+rx*0.35,zone.Position.Z-rz*0.35),
+        Vector2.new(zone.Position.X-rx*0.35,zone.Position.Z-rz*0.35),
+    }
+    -- Pass 1: Ideal unobstructed open water with full boat headroom (>=18 studs) + clear cast water ahead
+    for _,s in ipairs(samples) do
+        local standWater=probeWater(s.X,s.Y)
+        if standWater and hasClearHeadroom(standWater,18) then
+            for i=0,7 do
+                local ang=i*(math.pi/4)
+                local fx=standWater.X+math.cos(ang)*18
+                local fz=standWater.Z+math.sin(ang)*18
+                local castWater=probeWater(fx,fz)
+                if castWater then
+                    local losFrom=standWater+Vector3.new(0,4,0)
+                    local losDir=(castWater+Vector3.new(0,4,0))-losFrom
+                    if not workspace:Raycast(losFrom,losDir,gp) then
+                        return standWater,castWater
+                    end
+                end
+            end
+        end
+    end
+    -- Pass 2: Any verified water surface with >=8 studs headroom
+    for _,s in ipairs(samples) do
+        local standWater=probeWater(s.X,s.Y)
+        if standWater and not workspace:Raycast(standWater+Vector3.new(0,1.5,0),Vector3.new(0,8,0),gp) then
+            for i=0,7 do
+                local ang=i*(math.pi/4)
+                local castWater=probeWater(standWater.X+math.cos(ang)*14,standWater.Z+math.sin(ang)*14)
+                if castWater then return standWater,castWater end
+            end
+            return standWater,standWater+Vector3.new(12,0,0)
+        end
+    end
+    -- Pass 3: Any verified water surface inside the zone
+    for _,s in ipairs(samples) do
+        local standWater=probeWater(s.X,s.Y)
+        if standWater then return standWater,standWater+Vector3.new(12,0,0) end
+    end
+    return nil,nil
+end
+
+local function standOnMasteryWater(zone)
+    local standWater,castWater=findWaterSurfaceInZone(zone)
+    if not standWater then return false,"permukaan air di "..zone.Name.." tidak terdeteksi" end
+    local c=player.Character
+    local h=c and c:FindFirstChildOfClass("Humanoid")
+    local root=c and c:FindFirstChild("HumanoidRootPart")
+    if not (c and h and root) or h.Health<=0 then return false,"karakter belum siap" end
+    if h.SeatPart then h.Sit=false task.wait(0.25) end
+    -- Ensure clean standing platform right at the water surface (never stuck on cavern roof!)
+    if not masteryPlatform or not masteryPlatform.Parent then
+        masteryPlatform=Instance.new("Part")
+        masteryPlatform.Name="SN_MasteryWaterPlatform"
+        masteryPlatform.Size=Vector3.new(10,1,10)
+        masteryPlatform.Anchored=true
+        masteryPlatform.CanCollide=true
+        masteryPlatform.CanTouch=false
+        masteryPlatform.CanQuery=false
+        masteryPlatform.Transparency=1
+        masteryPlatform.Parent=workspace
+    end
+    masteryPlatform.CFrame=CFrame.new(standWater.X,standWater.Y+0.2,standWater.Z)
+    local standPos=Vector3.new(standWater.X,standWater.Y+3.8,standWater.Z)
+    local lookTarget=Vector3.new(castWater.X,standPos.Y,castWater.Z)
+    c:PivotTo(CFrame.lookAt(standPos,lookTarget))
+    root.AssemblyLinearVelocity=Vector3.zero
+    root.AssemblyAngularVelocity=Vector3.zero
+    lastZoneMove=os.clock()
+    return true,"di atas air "..zone.Name.." (menghadap air)"
+end
+
+local function routeToMasterySpot(fishNames,locationNames,preferUnderground)
+    clearMasteryPlatform()
+    activeMasterySpot=nil
+    local zone,isRadar,src=findLoadedZone(fishNames,locationNames)
+    -- If zone is not streamed yet, teleport to the target location first so the fishing zone streams in!
+    if not zone and locationNames and #locationNames>0 then
+        local travel=getgenv().SNHubTeleportPlace
+        for _,loc in ipairs(locationNames) do
+            if type(travel)=="function" then
+                local okT=travel(loc)
+                if okT then
+                    local deadline=os.clock()+4.5
+                    repeat
+                        task.wait(0.25)
+                        zone,isRadar,src=findLoadedZone(fishNames,{loc})
+                    until zone or not alive() or os.clock()>=deadline
+                    if zone then break end
+                end
+            end
+        end
+    end
+    if not zone then
+        local fishing=mobileSupport.getFishingZones()
+        local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        if fishing and root then
+            local best,bestD
+            for _,z in ipairs(fishing:GetChildren()) do
+                if z:IsA("BasePart") then
+                    local d=(z.Position-root.Position).Magnitude
+                    if not bestD or d<bestD then best,bestD=z,d end
+                end
+            end
+            zone=best src=best and best.Name or "spot saat ini"
+        end
+    end
+    if not zone then return false,"zona target belum tersedia" end
+    pcall(function() player:RequestStreamAroundAsync(zone.Position,5) end)
+    task.wait(0.35)
+    -- Capture exact unobstructed open-water coordinates BEFORE leaving for Moosewood Shipwright!
+    local topY=zone.Position.Y+zone.Size.Y/2
+    local standWater,castWater=findWaterSurfaceInZone(zone)
+    local waterPos=standWater or Vector3.new(zone.Position.X,topY,zone.Position.Z)
+    local lookPos=castWater or (waterPos+Vector3.new(16,0,0))
+    local targetSpec={
+        Zone=zone,
+        Name=zone.Name,
+        Position=zone.Position,
+        Size=zone.Size,
+        WaterPos=waterPos,
+        LookPos=lookPos,
+    }
+    -- MANDATORY BOAT ROUTE: always go to Moosewood Shipwright -> spawn owned boat -> TP boat onto target water zone!
+    local route=getgenv().SNHubMasteryRoute
+    local boatWhy=nil
+    if type(route)=="function" then
+        local okB,whyB=route(targetSpec)
+        if okB then
+            activeMasterySpot=targetSpec
+            lastZoneMove=os.clock()
+            return true,(isRadar and "Kapal Moosewood + Radar -> " or "Kapal Moosewood -> ")..targetSpec.Name
+        end
+        boatWhy=whyB
+    end
+    -- Emergency fallback ONLY if player owns no boat / spawn failed: stand directly on verified water surface (NEVER cave roof moveToBank!)
+    pcall(function() player:RequestStreamAroundAsync(waterPos,5) end)
+    task.wait(0.35)
+    local liveZone=zone and zone.Parent and zone or findLoadedZone(fishNames,locationNames)
+    if liveZone then
+        local okW,msgW=standOnMasteryWater(liveZone)
+        if okW then return true,msgW..(boatWhy and (" (fallback kapal: "..tostring(boatWhy)..")") or "") end
+    end
+    return false,tostring(boatWhy or ("gagal menuju zona air "..targetSpec.Name))
+end
+
+local function refreshMasteryMissions(rodOverride)
+    local target=rodOverride or selectedMasteryRod
+    local owned=masteryOwnsRod(target)
+    local entries=masteryQuestsFor(target)
+    if #entries==0 then
+        masteryMissionInfo:SetContent("Katalog misi untuk "..tostring(target).." belum tersedia.")
+        return false
+    end
+    local doneCount=0
+    local totalInv=masteryInventoryCount({})
+    local lc=getgenv().SNHubLastCaughtFish
+    local lcInfo=(type(lc)=="table" and lc.name) and (" | Last: "..tostring(lc.name)..(lc.mutation and lc.mutation~="Normal" and (" ["..lc.mutation.."]") or "")) or ""
+    local lines={string.format("Rod: %s · %s | Total Ikan Inv: %d%s",target,owned and "✓ DIMILIKI" or "✗ BELUM DIMILIKI",totalInv,lcInfo)}
+    for _,entry in ipairs(entries) do
+        local finished,collected,progress=masteryProgress(target,entry.key)
+        if collected then doneCount+=1 end
+        local goal=entry.quest.Goal or {}
+        local need=math.max(1,tonumber(goal[2]) or 1)
+        local marker=collected and "✓ CLAIMED" or finished and "✓ SIAP CLAIM" or "• AKTIF"
+        local plan=MASTERY_QUEST_PLANS[entry.key]
+        local invHint=""
+        if plan and plan.fish and #plan.fish>0 then
+            local have=masteryInventoryCount(plan.fish,plan.mutation,plan.shiny,plan.sparkling)
+            invHint=string.format(" [Inv: %d]",have)
+        end
+        table.insert(lines,string.format("%d. %s %s (%d/%d)%s\n   %s",tonumber(entry.quest.Order) or 0,marker,tostring(entry.quest.Name or entry.key),math.min(progress,need),need,invHint,masteryGoalText(entry)))
+    end
+    masteryBar:SetMax(math.max(1,#entries))
+    masteryBar:Set(doneCount)
+    masteryMissionInfo:SetContent(table.concat(lines,"\n"))
     return true
 end
+
+-- Black Fairy Auto Soul Judgment Knife Helper (100% Perfect Hit on 0.5 center window!)
+local bfKnifeConn=nil
+local bfKnifeActive=false
+local bfKnifeModeSlow=false
+local bfKnifeHitsSession=0
+local function setBlackFairyAutoKnife(on,slowReelForFarm)
+    bfKnifeActive=on
+    bfKnifeModeSlow=slowReelForFarm==true
+    if bfKnifeConn then bfKnifeConn:Disconnect() bfKnifeConn=nil end
+    if not on then return end
+    bfKnifeConn=RunService.Heartbeat:Connect(function()
+        if not alive() or not bfKnifeActive or not reelController then return end
+        local ar=reelController.ActiveReel
+        if not (ar and ar.active and ar.loaded and not ar.isPaused) then return end
+        local okP,passive=pcall(function() return ar:FindFirstPassive("BlackFairyJudgmentClient") end)
+        if not (okP and passive) then return end
+        if passive.checking and not passive.pressed then
+            local sc=ar.reel_bar and ar.reel_bar:FindFirstChild("skillcheck")
+            local ind=sc and sc:FindFirstChild("Indicator")
+            if ind then
+                local x=ind.Position.X.Scale
+                -- Center hole is 0.5 with PerfectWindow=0.04 -> fire right in the center!
+                if math.abs(x-0.5)<=0.025 then
+                    passive.pressed=true
+                    bfKnifeHitsSession+=1
+                end
+            end
+        end
+    end)
+end
+
+masteryCard:CreateDropdown({Name="Pilih Rod Mastery (Fokus 3 Rod)",Options=FOCUS_MASTERY_RODS,Default=selectedMasteryRod,Flag="MasteryRod",Callback=function(name)
+    selectedMasteryRod=tostring(name or FOCUS_MASTERY_RODS[1])
+    pcall(refreshMasteryMissions,selectedMasteryRod)
+end})
+masteryCard:CreateDropdown({Name="Mode Target Auto Mastery",Options={"Selected Rod","Semua 3 Rod (Urut)","Equipped Rod"},Default=masteryTargetMode,Flag="MasteryTargetMode",Callback=function(value)
+    masteryTargetMode=tostring(value or masteryTargetMode)
+end})
 masteryCard:CreateButton({Name="Check Misi Rod Terpilih",Callback=function()
     local ok,err=pcall(function()
-        if masteryLoadRF then masteryLoadRF:InvokeServer(selectedMasteryRod) end
-        refreshMasteryMissions()
+        if masteryLoadRF and masteryOwnsRod(selectedMasteryRod) then masteryLoadRF:InvokeServer(selectedMasteryRod) end
+        task.wait(0.25)
+        refreshMasteryMissions(selectedMasteryRod)
     end)
     if not ok then masteryMissionInfo:SetContent("Gagal membaca misi: "..tostring(err)) end
 end})
-findMasteryZone=function(names,attrs)
-    local fishing=mobileSupport.getFishingZones()
-    if not fishing then return nil,false,"zona fishing belum termuat" end
-    local zones=fishing:GetChildren()
-    local allowed=masteryList(attrs and (attrs.Zones or attrs.Locations))
-    local function zoneAllowed(zone)
-        if #allowed==0 then return true end
-        for _,wanted in ipairs(allowed) do if string.find(string.lower(zone.Name),string.lower(wanted),1,true) then return true end end
-        return false
-    end
-    for _,zone in ipairs(zones) do
-        if zone:IsA("BasePart") and zoneAllowed(zone) then
-            for _,fishName in ipairs(names) do
-                for _,label in ipairs(zone:GetDescendants()) do
-                    if label:IsA("TextLabel") and label.Text~="" and string.find(string.lower(label.Text),string.lower(fishName),1,true) then return zone,true,"radar",fishName end
-                end
-            end
-        end
-    end
-    for _,fishName in ipairs(names) do
-        local fish=library and library.fish and library.fish[fishName]
-        for _,origin in ipairs(fish and masteryList(fish.From) or {}) do
-            for _,zone in ipairs(zones) do
-                if zone:IsA("BasePart") and zoneAllowed(zone) then
-                    local zn,org=string.lower(zone.Name),string.lower(origin)
-                    if zn==org or string.find(zn,org,1,true) or string.find(org,zn,1,true) then return zone,false,"katalog ikan",fishName end
-                end
-            end
-        end
-    end
-    for _,wanted in ipairs(allowed) do for _,zone in ipairs(zones) do
-        if zone:IsA("BasePart") and zoneAllowed(zone) and string.find(string.lower(zone.Name),string.lower(wanted),1,true) then return zone,false,"syarat zone quest" end
-    end end
-    if #names==0 and #allowed==0 then
-        local current=zoneDropdown:Get()
-        for _,zone in ipairs(zones) do if zone:IsA("BasePart") and zone.Name==current then return zone,false,"zona terpilih" end end
-        local character=player.Character
-        local root=character and character:FindFirstChild("HumanoidRootPart")
-        local nearest,bestDistance
-        if root then
-            for _,zone in ipairs(zones) do
-                if zone:IsA("BasePart") then
-                    local distance=(zone.Position-root.Position).Magnitude
-                    if not bestDistance or distance<bestDistance then nearest,bestDistance=zone,distance end
-                end
-            end
-        end
-        if nearest then return nearest,false,"zona terdekat" end
-    end
-    return nil,false,"zona/radar untuk "..tostring(names[1] or "quest ini").." belum termuat"
-end
-local function startMasteryFishing(rodName,entry)
-    local goal=entry.quest.Goal
-    if type(goal)~="table" or (goal[1]~="CatchFish" and goal[1]~="CatchFishAny") then return false,"objective non-fishing perlu langkah manual: "..masteryGoalText(goal) end
-    local names=masteryList(goal[3])
-    for _,name in ipairs(names) do if not (library and library.fish and library.fish[name]) then return false,"ikan tidak ada di katalog: "..name end end
+masteryCard:CreateButton({Name="Equip Rod Terpilih Sekarang",Callback=function()
+    local ok,why=equipMasteryRod(selectedMasteryRod)
+    masteryStatus:SetText(ok and ("Mastery: "..selectedMasteryRod.." terpasang!") or ("Mastery: "..tostring(why)))
+    SN:Notify({Title="Rod Mastery",Content=ok and ("Berhasil memakai "..selectedMasteryRod) or tostring(why),Duration=4})
+end})
+local masteryAutoGlide=true
+masteryCard:CreateToggle({Name="Auto Gliding Otomatis jika Above the Clouds Terkunci",Default=true,Flag="MasteryAutoGlide",Callback=function(on)
+    masteryAutoGlide=on==true
+end})
+
+local function startMasteryMission(rodName,entry,activeFn)
+    local plan=MASTERY_QUEST_PLANS[entry.key]
+    local goal=entry.quest.Goal or {}
     local attrs=type(goal[5])=="table" and goal[5] or {}
-    local supported={Mutation=true,Perfect=true,Direct=true,Zones=true,Locations=true}
-    for key,value in pairs(attrs) do if value~=nil and not supported[key] then return false,"syarat quest perlu langkah manual: "..tostring(key) end end
-    if goal[7] then return false,"quest meminta bait khusus; equip bait itu dahulu" end
-    if goal[9] then return false,"quest meminta kombinasi enchant khusus; penuhi syarat itu dahulu" end
-    local requiredRods=masteryList(goal[6])
-    local chosen=rodName
-    if #requiredRods>0 then
-        chosen=nil
-        for _,candidate in ipairs(requiredRods) do if ownedRod(candidate) then chosen=candidate break end end
-        if not chosen then return false,"rod wajib quest belum dimiliki: "..table.concat(requiredRods," / ") end
+    local fishNames=(plan and plan.fish) or masteryList(goal[3])
+    local locs=(plan and plan.locations) or masteryList(attrs.Zones or attrs.Locations)
+    local underground=plan and plan.underground==true
+    local mutation=(plan and plan.mutation) or attrs.Mutation
+    local rarities=(plan and plan.rarities) or masteryList(goal[4])
+
+    -- Special: HalibutHarpoon2 rotates through the 3 Hadal Halibut variants automatically!
+    if plan and plan.halibutTrio then
+        local chosenStep=plan.halibutTrio[1]
+        for _,step in ipairs(plan.halibutTrio) do
+            if masteryInventoryCount({step.fish},"Hadal")==0 then
+                chosenStep=step
+                break
+            end
+        end
+        fishNames={chosenStep.fish}
+        locs={chosenStep.location}
+        underground=chosenStep.underground
     end
-    local zone,radar,source,chosenFish=findMasteryZone(names,attrs)
-    if not zone then return false,source end
-    local moved,moveReason=moveToBank(zone.Name)
-    if not moved then
-        local spawn,board,boatTP=getgenv().SNHubSpawnBoat,getgenv().SNHubBoardBoat,getgenv().SNHubTeleportBoat
-        if not (spawn and board and boatTP) then return false,"gagal menuju "..zone.Name.." · "..tostring(moveReason) end
-        local spawned,why=spawn()
-        if not spawned then return false,"gagal spawn kapal · "..tostring(why) end
-        local boarded,why=board()
-        if not boarded then return false,"gagal naik kapal · "..tostring(why) end
-        local teleported,why=boatTP(zone)
-        if not teleported then return false,"gagal TP kapal · "..tostring(why) end
+
+    -- Special: HalibutHarpoon4 (Terminus) — unequip Companions & Gloves first, then start Terminus or hunt!
+    if plan and plan.terminus then
+        unequipCompanionsAndGloves()
+        local bp=player:FindFirstChildOfClass("Backpack")
+        local c=player.Character
+        local h=c and c:FindFirstChildOfClass("Humanoid")
+        local frag=(c and c:FindFirstChild("Terminus Fragment")) or (bp and bp:FindFirstChild("Terminus Fragment"))
+        if frag and frag:IsA("Tool") and h and h.Health>0 then
+            if frag.Parent~=c then h:EquipTool(frag) task.wait(0.2) end
+            pcall(function() frag:Activate() end)
+            task.wait(0.5)
+            equipMasteryRod(rodName)
+        end
     end
-    preferredRod=chosen
-    snapFishFilter.enabled=true
-    snapFishFilter.name=chosenFish or names[1] or ""
-    local rarities=masteryList(goal[4])
-    snapFishFilter.rarity=#rarities>0 and rarities or "Any"
-    snapFishFilter.mutation=attrs.Mutation and tostring(attrs.Mutation) or ""
-    snapFishFilter.perfect=attrs.Perfect==true
-    if attrs.Perfect==true then perfectCastChance=100 end
-    if attrs.Direct~=nil then instantCastEnabled=attrs.Direct==true end
+
+    -- Special: BlackFairy Auto Soul Judgment Knife
+    if rodName=="Black Fairy" or (plan and plan.autoKnife) then
+        setBlackFairyAutoKnife(true,plan and plan.knifeFarm)
+    else
+        setBlackFairyAutoKnife(false,false)
+    end
+
+    -- Stop fishing briefly before routing
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) task.wait(0.3) end
+
+    -- Verify ownership first, then check Above the Clouds gliding unlock if needed, then route via Moosewood boat -> target water zone!
+    if not masteryOwnsRod(rodName) then return false,"Rod "..tostring(rodName).." belum dimiliki di akun ini" end
+
+    -- Automatic Gliding Challenge unlock when targeting Above the Clouds (e.g. Black Fairy Quest #1/#2/#3, Halibut Harpoon #3)!
+    local needsAboveClouds=false
+    for _,loc in ipairs(locs or {}) do
+        if string.find(string.lower(tostring(loc)),"above the clouds",1,true) then needsAboveClouds=true break end
+    end
+    if needsAboveClouds and masteryAutoGlide and type(getgenv().SNHubIsAboveCloudsUnlocked)=="function" and not getgenv().SNHubIsAboveCloudsUnlocked() then
+        local runGlide=getgenv().SNHubRunAutoGliding
+        if type(runGlide)=="function" then
+            masteryStatus:SetText("Mastery "..rodName..": Above the Clouds terkunci -> Auto Gliding Full Quest...")
+            local okG,whyG=runGlide(function() return alive() and (not activeFn or activeFn()) end,function(msg)
+                masteryStatus:SetText("Mastery "..rodName.." [Gliding]: "..tostring(msg))
+            end)
+            if not okG then return false,"Auto Gliding gagal: "..tostring(whyG) end
+        end
+    end
+
+    -- Route to the exact zone / radar / location via Moosewood Shipwright boat
+    local moved,moveDetail=routeToMasterySpot(fishNames,locs,underground)
+    if not moved then return false,moveDetail end
+
+    -- Equip the Mastery rod right on the boat over the target water zone
+    local eqOk,eqWhy=equipMasteryRod(rodName)
+    if not eqOk then return false,eqWhy end
+
+    -- Configure fishing modes cleanly (Auto Full Reel Bar + Direct Cast + Auto Shake + Reel Booster + 100% Perfect)
+    snapFishFilter.enabled=false
+    perfectCastChance=100
+    failFishingChance=0
+    if plan and plan.knifeFarm and SN.Flags.ReelBoosterSpeed then
+        -- Slow Reel Booster to 1x during BlackFairy4 so Soul Judgment Knife spawns & hits rapidly!
+        SN.Flags.ReelBoosterSpeed:Set(1)
+    end
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+    if SN.Flags.InstantCast and not SN.Flags.InstantCast:Get() then SN.Flags.InstantCast:Set(true) end
+    -- IMPORTANT: CreateToggle runs callbacks synchronously, so looping toggles (InstantShake, AutoFishing)
+    -- MUST be started via task.spawn so they never block startMasteryMission or AutoRodMastery!
+    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then
+        task.spawn(function() SN.Flags.InstantShake:Set(true) end)
+    end
+    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
     selectedZone="Current Spot"
     zoneDropdown:Set("Current Spot",true)
-    if not autoFishingToggle:Get() then autoFishingToggle:Set(true) end
-    return true,string.format("%s · %s%s",chosen,zone.Name,radar and " · radar cocok" or " · "..source)
+    if SN.Flags.FishingZone then SN.Flags.FishingZone:Set("Current Spot",true) end
+    if not autoFishingToggle:Get() then
+        task.spawn(function() autoFishingToggle:Set(true) end)
+        local waitOn=os.clock()+1.5
+        repeat task.wait(0.05) until autoFishingToggle:Get() or not alive() or os.clock()>=waitOn
+    end
+    return true,string.format("%s · %s",tostring(entry.quest.Name or entry.key),tostring(moveDetail))
 end
-masteryCard:CreateButton({Name="Refresh Rod Mastery",Callback=function()
-    if not masteryLoadRF then masteryStatus:SetText("Mastery: remote LoadQuests tidak tersedia") return end
-    local ok,result=pcall(function() return masteryLoadRF:InvokeServer(selectedMasteryRod) end)
-    if ok then
-        masteryStatus:SetText("Mastery: daftar quest dimuat dari server")
-        pcall(refreshMasteryMissions)
-    else masteryStatus:SetText("Mastery: gagal refresh · "..tostring(result)) end
-end})
-masteryCard:CreateToggle({Name="Auto Mastery Semua Misi",Default=false,Flag="AutoRodMastery",Callback=function(on,active)
-    if not on then masteryStatus:SetText("Mastery: OFF") return end
-    if not (masteryData[selectedMasteryRod] and masteryLoadRF and masteryClaimRE and masteryCompleteRE and questShared) then
+
+-- Universal Inventory-First + Moosewood Boat Center-Zone Fish Acquisition helper
+getgenv().SNHubEnsureFishWithBoat=function(fishNames,locationNames,opts,shouldContinue,reportCb)
+    opts=type(opts)=="table" and opts or {}
+    local invApi=getgenv().SNHubInventory
+    if invApi and type(invApi.HasFish)=="function" then
+        local has,cnt=invApi.HasFish(fishNames,opts)
+        if has then
+            if type(reportCb)=="function" then pcall(reportCb,"Ikan sudah ada di inventaris ("..tostring(cnt).."x)!") end
+            return true,"sudah ada di inventaris ("..tostring(cnt).."x)"
+        end
+    end
+    local moved,whyM=routeToMasterySpot(fishNames,locationNames,opts.underground==true)
+    if not moved then return false,whyM end
+    equipRod()
+    snapFishFilter.enabled=false
+    perfectCastChance=100
+    failFishingChance=0
+    if SN.Flags.ReelControlEnabled and not SN.Flags.ReelControlEnabled:Get() then SN.Flags.ReelControlEnabled:Set(true) end
+    if SN.Flags.AutoFullReelBar and not SN.Flags.AutoFullReelBar:Get() then SN.Flags.AutoFullReelBar:Set(true) end
+    if SN.Flags.InstantCast and not SN.Flags.InstantCast:Get() then SN.Flags.InstantCast:Set(true) end
+    if SN.Flags.InstantShake and not SN.Flags.InstantShake:Get() then task.spawn(function() SN.Flags.InstantShake:Set(true) end) end
+    if SN.Flags.ReelBooster and not SN.Flags.ReelBooster:Get() then SN.Flags.ReelBooster:Set(true) end
+    selectedZone="Current Spot"
+    zoneDropdown:Set("Current Spot",true)
+    if SN.Flags.FishingZone then SN.Flags.FishingZone:Set("Current Spot",true) end
+    if not autoFishingToggle:Get() then task.spawn(function() autoFishingToggle:Set(true) end) end
+    while alive() and (not shouldContinue or shouldContinue()) do
+        if activeMasterySpot and type(getgenv().SNHubKeepMasteryBoat)=="function" then
+            pcall(getgenv().SNHubKeepMasteryBoat,activeMasterySpot)
+        end
+        if invApi and type(invApi.HasFish)=="function" then
+            local has,cnt=invApi.HasFish(fishNames,opts)
+            if has then
+                if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+                return true,"berhasil menangkap & terdeteksi di inventaris ("..tostring(cnt).."x)"
+            end
+        end
+        task.wait(0.8)
+    end
+    if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+    return false,"dihentikan sebelum ikan didapat"
+end
+
+masteryCard:CreateToggle({Name="Auto Mastery (Full Otomatis & Urut)",Default=false,Flag="AutoRodMastery",Callback=function(on,active)
+    if not on then
+        setBlackFairyAutoKnife(false,false)
+        clearMasteryPlatform()
+        activeMasterySpot=nil
+        if autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+        masteryStatus:SetText("Mastery: OFF")
+        return
+    end
+    if not (masteryLoadRF and masteryClaimRE and masteryCompleteRE and questShared) then
         masteryStatus:SetText("Mastery: API quest belum lengkap")
         if SN.Flags.AutoRodMastery then SN.Flags.AutoRodMastery:Set(false,true) end
         return
     end
-    local targetRod=selectedMasteryRod
-    local previousPreferred=preferredRod
-    local startedFishing=not autoFishingToggle:Get()
-    if not ownedRod(targetRod) then
-        masteryStatus:SetText("Mastery: rod "..targetRod.." belum dimiliki")
-        if SN.Flags.AutoRodMastery then SN.Flags.AutoRodMastery:Set(false,true) end
-        return
+
+    local targetRods={}
+    if masteryTargetMode=="Equipped Rod" then
+        local c=player.Character
+        local t=c and c:FindFirstChildWhichIsA("Tool")
+        if t and table.find(FOCUS_MASTERY_RODS,t.Name) then table.insert(targetRods,t.Name)
+        else table.insert(targetRods,selectedMasteryRod) end
+    elseif masteryTargetMode=="Semua 3 Rod (Urut)" then
+        for _,rn in ipairs(FOCUS_MASTERY_RODS) do table.insert(targetRods,rn) end
+    else
+        table.insert(targetRods,selectedMasteryRod)
     end
-    local previousSnap={enabled=snapFishFilter.enabled,name=snapFishFilter.name,rarity=type(snapFishFilter.rarity)=="table" and table.clone(snapFishFilter.rarity) or snapFishFilter.rarity,mutation=snapFishFilter.mutation,perfect=snapFishFilter.perfect}
-    local previousPerfectCast,previousDirect=perfectCastChance,instantCastEnabled
-    local previousZone=selectedZone
+
+    local previousPreferred=preferredRod
+    local previousFishing=autoFishingToggle:Get()==true
+    local previousPerfect,previousFail=perfectCastChance,failFishingChance
+    local previousBoosterSpeed=SN.Flags.ReelBoosterSpeed and SN.Flags.ReelBoosterSpeed:Get() or 4
     local sellFlag=SN.Flags.AutoSell
     local wasSelling=sellFlag and sellFlag:Get()==true
-    local pausedFlags={}
     if wasSelling then sellFlag:Set(false) end
+    local pausedFlags={}
     for _,flagName in ipairs({"AutoEvent","AutoSpear","AutoGetRod","AutoEnchant"}) do
-        local flag=SN.Flags[flagName]
-        if flag then
-            pausedFlags[flagName]=flag:Get()==true
-            if pausedFlags[flagName] then flag:Set(false) end
-        end
+        local f=SN.Flags[flagName]
+        if f and f:Get() then pausedFlags[flagName]=true f:Set(false) end
     end
-    local loaded,loadResult=pcall(function() return masteryLoadRF:InvokeServer(targetRod) end)
-    if not loaded then
-        masteryStatus:SetText("Mastery: gagal memuat quest · "..tostring(loadResult))
-        if wasSelling and sellFlag then sellFlag:Set(true) end
-        for name,wasOn in pairs(pausedFlags) do if wasOn and SN.Flags[name] then SN.Flags[name]:Set(true) end end
-        if SN.Flags.AutoRodMastery then SN.Flags.AutoRodMastery:Set(false,true) end
-        return
-    end
-    preferredRod=targetRod
-    local errors=0
-    local configuredKey=nil
-    local claimSent={}
-    local allFinished=false
-    local finalMessage
-    while active() and alive() do
-        local ok,err=pcall(function()
-            local entries=masteryQuestsFor(targetRod)
-            if #entries==0 then error("katalog misi kosong") end
-            pcall(refreshMasteryMissions)
-            local pending
-            local allClaimed=true
-            for _,entry in ipairs(entries) do
-                local finished,collected=masteryProgress(entry.key)
-                if not collected then
-                    allClaimed=false
-                    if finished then
-                        if not claimSent[entry.key] or os.clock()-claimSent[entry.key]>5 then
-                            claimSent[entry.key]=os.clock()
-                            masteryClaimRE:FireServer(targetRod,entry.key)
-                            masteryStatus:SetText("Mastery: claim terverifikasi untuk "..tostring(entry.quest.Name or entry.key))
-                            task.wait(0.45)
+
+    local finishedRods=0
+    local skippedMsgs={}
+    for _,targetRod in ipairs(targetRods) do
+        if not (active() and alive()) then break end
+        if not masteryOwnsRod(targetRod) then
+            local msg=targetRod..": belum dimiliki"
+            table.insert(skippedMsgs,msg)
+            masteryStatus:SetText("Mastery: "..msg)
+            SN:Notify({Title="Auto Mastery",Content=targetRod.." belum dimiliki di akun Anda.",Duration=5})
+        else
+            masteryStatus:SetText("Mastery "..targetRod..": memeriksa & memasang rod...")
+            pcall(function() masteryLoadRF:InvokeServer(targetRod) end)
+            task.wait(0.35)
+            local eqOk,eqWhy=equipMasteryRod(targetRod)
+            if not eqOk then
+                table.insert(skippedMsgs,targetRod..": "..tostring(eqWhy))
+            else
+                local configuredKey=nil
+                local claimSent={}
+                local rodDone=false
+                while active() and alive() and not rodDone do
+                    local ok,err=pcall(function()
+                        local entries=masteryQuestsFor(targetRod)
+                        if #entries==0 then error("katalog misi kosong") end
+                        pcall(refreshMasteryMissions,targetRod)
+                        local pending=nil
+                        local claimedCount=0
+                        for _,entry in ipairs(entries) do
+                            local finished,collected=masteryProgress(targetRod,entry.key)
+                            if collected then
+                                claimedCount+=1
+                            elseif finished then
+                                if not claimSent[entry.key] or os.clock()-claimSent[entry.key]>5 then
+                                    claimSent[entry.key]=os.clock()
+                                    masteryClaimRE:FireServer(targetRod,entry.key)
+                                    masteryStatus:SetText("Mastery "..targetRod..": CLAIM "..tostring(entry.quest.Name or entry.key).."!")
+                                    SN:Notify({Title="Mastery Quest Selesai!",Content=targetRod.." · "..tostring(entry.quest.Name or entry.key),Duration=5})
+                                    task.wait(0.5)
+                                end
+                                return
+                            elseif not pending then
+                                pending=entry
+                            end
                         end
-                    else
-                        pending=entry
-                        break
+                        masteryBar:SetMax(math.max(1,#entries))
+                        masteryBar:Set(claimedCount)
+                        if claimedCount>=#entries then
+                            local rewardClaimed=false
+                            pcall(function() rewardClaimed=helper and helper.indexNewFormat(player,{"GrandMasteryRewardsClaimed",targetRod})~=nil end)
+                            if not rewardClaimed then masteryCompleteRE:FireServer(targetRod) end
+                            masteryObjBar:Set(100)
+                            masteryStatus:SetText("Mastery "..targetRod..": SELESAI PENUH! ("..claimedCount.."/"..#entries..")")
+                            SN:Notify({Title="Grand Mastery Selesai!",Content="Semua quest mastery "..targetRod.." telah selesai!",Duration=7})
+                            rodDone=true
+                            return
+                        end
+                        if pending then
+                            local _,_,progress=masteryProgress(targetRod,pending.key)
+                            local need=math.max(1,tonumber(pending.quest.Goal and pending.quest.Goal[2]) or 1)
+                            masteryObjBar:Set(math.clamp(math.floor((progress/need)*100),0,100))
+                            if configuredKey~=pending.key or not autoFishingToggle:Get() then
+                                local started,detail=startMasteryMission(targetRod,pending,active)
+                                if not started then
+                                    masteryStatus:SetText("Mastery "..targetRod.." ("..tostring(pending.quest.Name).."): "..tostring(detail))
+                                    task.wait(3)
+                                    return
+                                end
+                                configuredKey=pending.key
+                                masteryStatus:SetText(string.format("Mastery %s · %s (%d/%d) · %s",targetRod,tostring(pending.quest.Name),math.min(progress,need),need,tostring(detail)))
+                            else
+                                if activeMasterySpot and type(getgenv().SNHubKeepMasteryBoat)=="function" then
+                                    pcall(getgenv().SNHubKeepMasteryBoat,activeMasterySpot)
+                                end
+                                -- Auto-rotate HalibutHarpoon2 to the next missing Hadal Halibut variant as soon as current one is detected in inventory!
+                                local activePlan=MASTERY_QUEST_PLANS[pending.key]
+                                if activePlan and activePlan.halibutTrio and activeMasterySpot then
+                                    local nextMissing
+                                    for _,step in ipairs(activePlan.halibutTrio) do
+                                        if masteryInventoryCount({step.fish},"Hadal")==0 then nextMissing=step break end
+                                    end
+                                    if nextMissing and activeMasterySpot.Name and not string.find(string.lower(activeMasterySpot.Name),string.lower(nextMissing.location),1,true) then
+                                        configuredKey=nil
+                                    end
+                                end
+                                local lc=getgenv().SNHubLastCaughtFish
+                                local lcTxt=(type(lc)=="table" and lc.name) and (" · Last: "..tostring(lc.name)..(lc.mutation and lc.mutation~="Normal" and (" ["..lc.mutation.."]") or "")) or ""
+                                local extra=(targetRod=="Black Fairy" and bfKnifeHitsSession>0) and (" · Knife: "..tostring(bfKnifeHitsSession)) or ""
+                                masteryStatus:SetText(string.format("Mastery %s · %s · %d/%d%s%s",targetRod,tostring(pending.quest.Name),math.min(progress,need),need,extra,lcTxt))
+                            end
+                        end
+                    end)
+                    if not ok then
+                        masteryStatus:SetText("Mastery "..targetRod.." retry: "..tostring(err))
+                        task.wait(2)
                     end
+                    if not rodDone then task.wait(1.2) end
                 end
+                if rodDone then finishedRods+=1 end
             end
-            if allClaimed then
-                local rewardClaimed=false
-                pcall(function() rewardClaimed=helper and helper.indexNewFormat(player,{"GrandMasteryRewardsClaimed",targetRod})==true end)
-                if not rewardClaimed then masteryCompleteRE:FireServer(targetRod) end
-                masteryStatus:SetText("Mastery: semua misi selesai; reward final "..(rewardClaimed and "sudah diambil" or "diminta"))
-                finalMessage="Mastery: semua misi selesai; reward final "..(rewardClaimed and "sudah diambil" or "diminta")
-                allFinished=true
-                return
-            end
-            if pending then
-                local finished,collected,progress=masteryProgress(pending.key)
-                local need=tonumber(pending.quest.Goal and pending.quest.Goal[2]) or 1
-                local names=masteryList(pending.quest.Goal and pending.quest.Goal[3])
-                local mutation=pending.quest.Goal and type(pending.quest.Goal[5])=="table" and pending.quest.Goal[5].Mutation
-                local inventoryCount=masteryInventoryCount(names,mutation)
-                masteryStatus:SetText(string.format("Mastery: %s · %d/%d · inventory cocok %d",tostring(pending.quest.Name or pending.key),math.min(progress,need),need,inventoryCount))
-                if configuredKey~=pending.key then
-                    local started,reason=startMasteryFishing(targetRod,pending)
-                    if not started then error(reason) end
-                    configuredKey=pending.key
-                    masteryStatus:SetText("Mastery: "..tostring(pending.quest.Name or pending.key).." · farming "..tostring(reason))
-                end
-            end
-        end)
-        if ok then errors=0 else
-            errors=errors+1
-            finalMessage="Mastery terhenti: "..tostring(err)
-            masteryStatus:SetText(finalMessage)
-            if errors==1 then warn("[SN] Auto Rod Mastery: "..tostring(err)) end
-            break
         end
-        if allFinished then break end
-        task.wait(1)
     end
-    if startedFishing and autoFishingToggle:Get() then autoFishingToggle:Set(false) end
+
+    setBlackFairyAutoKnife(false,false)
+    clearMasteryPlatform()
+    activeMasterySpot=nil
+    if SN.Flags.ReelBoosterSpeed and previousBoosterSpeed then SN.Flags.ReelBoosterSpeed:Set(previousBoosterSpeed) end
+    if not previousFishing and autoFishingToggle:Get() then autoFishingToggle:Set(false) end
     preferredRod=previousPreferred
-    selectedZone=previousZone
-    if previousZone then pcall(function() zoneDropdown:Set(previousZone,true) end) end
-    snapFishFilter.enabled=previousSnap.enabled
-    snapFishFilter.name=previousSnap.name
-    snapFishFilter.rarity=previousSnap.rarity
-    snapFishFilter.mutation=previousSnap.mutation
-    snapFishFilter.perfect=previousSnap.perfect
-    perfectCastChance=previousPerfectCast
-    instantCastEnabled=previousDirect
-    if wasSelling and sellFlag then sellFlag:Set(true) end
-    for name,wasOn in pairs(pausedFlags) do if wasOn and SN.Flags[name] then SN.Flags[name]:Set(true) end end
-    if alive() and SN.Flags.AutoRodMastery and SN.Flags.AutoRodMastery:Get() then SN.Flags.AutoRodMastery:Set(false) end
-    if finalMessage then masteryStatus:SetText(finalMessage) elseif errors==0 then masteryStatus:SetText("Mastery: OFF") end
+    perfectCastChance=previousPerfect
+    failFishingChance=previousFail
+    if wasSelling and sellFlag then task.spawn(function() sellFlag:Set(true) end) end
+    for name,wasOn in pairs(pausedFlags) do if wasOn and SN.Flags[name] then task.spawn(function() SN.Flags[name]:Set(true) end) end end
+    if not (active() and alive()) then
+        masteryStatus:SetText("Mastery: OFF (dihentikan)")
+    elseif #skippedMsgs>0 then
+        masteryStatus:SetText(string.format("Mastery selesai: %d rod | dilewati: %s",finishedRods,skippedMsgs[1]))
+    else
+        masteryStatus:SetText("Mastery: SELESAI ("..tostring(finishedRods).." rod)")
+    end
+    if alive() and SN.Flags.AutoRodMastery and SN.Flags.AutoRodMastery:Get() then SN.Flags.AutoRodMastery:Set(false,true) end
 end})
-masteryCard:CreateParagraph({Title="Auto Mission & Inventory",Content="Check Misi menampilkan semua quest berurutan, progress server, target rarity/mutation dan jumlah ikan yang ada di tas. Auto Mastery membaca target fish, memilih rod wajib, mencari radar atau zona dari katalog ikan, lalu memakai Snap Fish supaya tangkapan yang tidak cocok digagalkan. Quest custom, bait/enchant khusus dan puzzle berhenti dengan alasan yang terlihat; reward hanya diklaim setelah status quest selesai."})
+masteryCard:CreateParagraph({Title="Dukungan 3 Rod Mastery",Content="• Fabulous Rod: Glamorous Haul (Luminescent Cavern), Style & Substance (Shiny+Sparkling), Divine Collection (Cryogenic Canal/Sunken Depths/Ethereal Abyss · 100% Perfect).\n• Black Fairy: Forced Penance (Above the Clouds), Forest's Fog (Wyvern), Share the Wealth (High-value/Hunt), A Familiar Stranger (Auto 100% Perfect Hit Soul Judgment Knife!).\n• Halibut Harpoon: 500 Suggestions (Limited), These are Pufferfish? (rotasi otomatis 3 varian Hadal Halibut), They fly now? (Hadal Wyvern), Terminus (otomatis lepas Companion & Gloves!)."})
+pcall(refreshMasteryMissions,selectedMasteryRod)
 end)();
 
 (function()
@@ -7668,6 +9223,9 @@ table.sort(totemNames)
 local chosenTotem=totemNames[1] or "Clearcast Totem"
 local totemAmount=1
 local autoAuroraBuyAmount=25
+local autoAuroraMinStock=5
+local autoBuySundialOn=true
+local autoSundialBuyAmount=20
 local autoTotemPurchaseBusy=false
 local totemDataController
 local totemInfo=totemShopCard:CreateParagraph({Title="Selected Totem",Content="Choose a totem to view its price."})
@@ -7732,10 +9290,17 @@ end
 totemShopCard:CreateButton({Name="Buy Selected Totem",Callback=function() safeCall("Totem Purchase",function() return withPurchase(buyTotem) end) end})
 
 local autoTotemStatus=autoTotemCard:CreateLabel("Auto Totem: OFF")
-autoTotemCard:CreateSlider({Name="Aurora Totems per Purchase (0-75)",Min=0,Max=75,Default=25,Step=1,Flag="AutoAuroraBuyAmount",Callback=function(n)
+local autoTotemStockLabel=autoTotemCard:CreateLabel("Stok: Aurora - | Sundial - | Waktu: -")
+autoTotemCard:CreateSlider({Name="Batas Stok Auto Beli Aurora",Min=0,Max=25,Default=5,Step=1,Suffix=" totem",Flag="AutoAuroraMinStock",Callback=function(n)
+    autoAuroraMinStock=math.clamp(math.floor(tonumber(n) or 5),0,25)
+end})
+autoTotemCard:CreateSlider({Name="Jumlah Beli Aurora (0=Mati)",Min=0,Max=75,Default=25,Step=1,Suffix=" totem",Flag="AutoAuroraBuyAmount",Callback=function(n)
     autoAuroraBuyAmount=math.clamp(math.floor(tonumber(n) or 0),0,75)
 end})
-autoTotemCard:CreateParagraph({Title="How Auto Totem Works",Content="Checks your Aurora and Sundial Totem inventory. During daytime it uses a Sundial Totem when available, then waits for Night. At Night it uses an Aurora Totem unless an Aurora Borealis is already active. When Aurora stock is 5 or less, it travels to the Vertigo seller, buys the selected amount, and returns to your previous position. Set the purchase amount to 0 to disable automatic buying."})
+autoTotemCard:CreateToggle({Name="Auto Beli Sundial Jika Mau Habis (<=3)",Default=true,Flag="AutoBuySundial",Callback=function(on)
+    autoBuySundialOn=on
+end})
+autoTotemCard:CreateParagraph({Title="Cara Kerja Auto Aurora + Sundial",Content="• Siang: otomatis memakai Sundial Totem untuk mempercepat menuju Malam (juga mendeteksi jika waktu sudah dipercepat).\n• Malam: begitu terdeteksi Malam dan Aurora belum aktif, langsung otomatis memakai Aurora Totem.\n• Auto Restock: saat stok Aurora <= batas stok (atau Sundial <= 3), otomatis beli ke penjual (Vertigo / Sunstone) lalu kembali ke posisi semula."})
 
 local function ownedTotemCount(name)
     if not totemDataController then
@@ -7750,7 +9315,7 @@ local function ownedTotemCount(name)
                 total=total+math.max(0,tonumber(entry.sub and entry.sub.Stack) or 1)
             end
         end
-        if total>0 then return math.floor(total) end
+        return math.floor(total)
     end
     local backpack=player:FindFirstChildOfClass("Backpack")
     local containers={}
@@ -7763,16 +9328,71 @@ local function ownedTotemCount(name)
     return total
 end
 
-local function currentCycle()
+local sharedWeatherMod
+pcall(function() sharedWeatherMod=mobileSupport.requireIsolated(RS.shared.modules.SharedWeather) end)
+local LightingService=game:GetService("Lighting")
+
+local function worldVal(key)
     local worldConfig=RS:FindFirstChild("world")
-    local cycle=worldConfig and worldConfig:FindFirstChild("cycle")
-    return cycle and tostring(cycle.Value) or "Unknown"
+    local v=worldConfig and worldConfig:FindFirstChild(key)
+    return v and v.Value or nil
+end
+
+local function currentCycle()
+    local c=worldVal("cycle")
+    if c~=nil and tostring(c)~="" then return tostring(c) end
+    local ct=LightingService.ClockTime
+    return (ct>=18 or ct<6) and "Night" or "Day"
+end
+
+local function isNightNow()
+    local c=string.lower(currentCycle())
+    if c=="night" then return true end
+    if c=="day" then return false end
+    local ct=LightingService.ClockTime
+    return ct>=18 or ct<6
+end
+
+local function activeWeatherList()
+    local list={}
+    if sharedWeatherMod and type(sharedWeatherMod.GetAllActive)=="function" then
+        local ok,res=pcall(function() return sharedWeatherMod.GetAllActive() end)
+        if ok and type(res)=="table" then
+            for _,w in ipairs(res) do
+                if type(w)=="string" and w~="" then table.insert(list,w) end
+            end
+        end
+    end
+    local rw=worldVal("weather")
+    if rw~=nil and tostring(rw)~="" then
+        local rws=tostring(rw)
+        if not table.find(list,rws) then table.insert(list,rws) end
+    end
+    return list
+end
+
+local function currentWeather()
+    local list=activeWeatherList()
+    return #list>0 and table.concat(list,", ") or "Clear"
+end
+
+local function isTimeSpedUp()
+    return worldVal("timeSpedUp")==true
+end
+
+local function isTotemInUse()
+    return (tonumber(worldVal("totemInUse")) or 0)>0
 end
 
 local function auroraIsActive()
-    local active=workspace:FindFirstChild("active")
-    local constant=active and active:FindFirstChild("constant")
-    return constant and constant:FindFirstChild("Aurora Borealis")~=nil or false
+    -- IMPORTANT: Do NOT check workspace.active.constant["Aurora Borealis"] because that model is permanently present even during Rain/Clear!
+    for _,w in ipairs(activeWeatherList()) do
+        local lw=string.lower(w)
+        if lw=="aurora borealis" or string.find(lw,"aurora",1,true) then
+            return true
+        end
+    end
+    return false
 end
 
 local function activateTotem(name)
@@ -7780,76 +9400,111 @@ local function activateTotem(name)
         local char=player.Character
         local humanoid=char and char:FindFirstChildOfClass("Humanoid")
         local backpack=player:FindFirstChildOfClass("Backpack")
-        if not (char and humanoid and humanoid.Health>0 and backpack) then return false,"Character or backpack is not ready" end
-        if humanoid.SeatPart then return false,"Exit the vehicle before using a totem" end
+        if not (char and humanoid and humanoid.Health>0 and backpack) then return false,"Karakter/backpack belum siap" end
+        local previousSeat=humanoid.SeatPart
+        if previousSeat then
+            humanoid.Sit=false
+            task.wait(0.25)
+        end
         local tool=char:FindFirstChild(name) or backpack:FindFirstChild(name)
-        if not (tool and tool:IsA("Tool")) then return false,"No "..name.." is available in inventory" end
+        if not (tool and tool:IsA("Tool")) then
+            -- If totem is in InventoryReplicator (not in hotbar), pull/equip it via RE/Backpack/Equip!
+            local equipRE=net:FindFirstChild("RE/Backpack/Equip")
+            local inv=totemDataController and totemDataController.InventoryReplicator and totemDataController.InventoryReplicator.Data and totemDataController.InventoryReplicator.Data.Inventory
+            if equipRE and type(inv)=="table" then
+                for k,entry in pairs(inv) do
+                    if type(entry)=="table" and entry.name==name then
+                        pcall(function() equipRE:FireServer(k) end)
+                        local wStart=os.clock()
+                        repeat
+                            task.wait(0.1)
+                            tool=char:FindFirstChild(name) or backpack:FindFirstChild(name)
+                        until (tool and tool:IsA("Tool")) or not alive() or os.clock()-wStart>=2
+                        break
+                    end
+                end
+            end
+        end
+        if not (tool and tool:IsA("Tool")) then
+            if previousSeat and previousSeat.Parent then pcall(function() previousSeat:Sit(humanoid) end) end
+            return false,"Tidak ada "..name.." di backpack/tas"
+        end
         local previousTool=char:FindFirstChildOfClass("Tool")
         local before=ownedTotemCount(name)
-        if tool.Parent~=char then humanoid:EquipTool(tool) task.wait(0.2) end
+        if tool.Parent~=char then humanoid:EquipTool(tool) task.wait(0.25) end
         local fired,fireError=pcall(function() tool:Activate() end)
         if not fired then
             if previousTool and previousTool.Parent and previousTool~=tool then pcall(function() humanoid:EquipTool(previousTool) end) end
-            return false,"Could not activate "..name..": "..tostring(fireError)
+            if previousSeat and previousSeat.Parent then pcall(function() previousSeat:Sit(humanoid) end) end
+            return false,"Gagal mengaktifkan "..name..": "..tostring(fireError)
         end
         local started=os.clock()
+        local retried=false
         local confirmed=false
         repeat
             task.wait(0.1)
             if ownedTotemCount(name)<before then confirmed=true break end
             if name=="Aurora Totem" and auroraIsActive() then confirmed=true break end
-            if name=="Sundial Totem" and currentCycle()=="Night" then confirmed=true break end
+            if name=="Sundial Totem" and (isNightNow() or isTimeSpedUp()) then confirmed=true break end
+            if isTotemInUse() then confirmed=true break end
+            if not retried and os.clock()-started>=1.0 then
+                retried=true
+                if tool.Parent==char then pcall(function() tool:Activate() end) end
+            end
         until not alive() or os.clock()-started>=5
         if previousTool and previousTool.Parent and previousTool~=tool then pcall(function() humanoid:EquipTool(previousTool) end) end
-        if not confirmed then return false,name.." use was not confirmed by the game" end
+        if previousSeat and previousSeat.Parent then pcall(function() previousSeat:Sit(humanoid) end) end
+        if not confirmed then return false,"Penggunaan "..name.." belum dikonfirmasi server" end
         return true
     end)
 end
 
-local function findVertigoSeller()
-    local model=purchaseInteractable("Aurora Totem")
+local function findTotemSeller(totemName,poiName,fallbackPos)
+    local model=purchaseInteractable(totemName)
     if model then return model end
     local position
-    local ok,marker=pcall(function() return mobileSupport.poiChild("Vertigo") end)
-    if ok and marker then
-        pcall(function()
-            if marker:IsA("BasePart") then position=marker.Position
-            elseif marker:IsA("Model") then position=marker:GetPivot().Position end
-        end)
+    if poiName then
+        local ok,marker=pcall(function() return mobileSupport.poiChild(poiName) end)
+        if ok and marker then
+            pcall(function()
+                if marker:IsA("BasePart") then position=marker.Position
+                elseif marker:IsA("Model") then position=marker:GetPivot().Position end
+            end)
+        end
     end
-    -- Verified Vertigo spawn used by this build when the streamed POI marker is absent.
-    position=position or Vector3.new(-100.7467,-492.9011,1053.5024)
+    position=position or fallbackPos
     local moved,moveReason=teleportTo(position,position.Y-60)
-    if not moved then return nil,"Could not reach Vertigo: "..tostring(moveReason) end
+    if not moved then return nil,"Gagal menuju "..tostring(poiName or totemName)..": "..tostring(moveReason) end
     pcall(function() player:RequestStreamAroundAsync(position,5) end)
     local deadline=os.clock()+6
     repeat
-        model=purchaseInteractable("Aurora Totem")
+        model=purchaseInteractable(totemName)
         if model then return model end
-        if not alive() then return nil,"Auto Totem was stopped" end
+        if not alive() then return nil,"Auto Totem dihentikan" end
         task.wait(0.15)
     until os.clock()>=deadline
-    return nil,"Aurora Totem seller did not load at Vertigo"
+    return nil,"Penjual "..totemName.." belum termuat"
 end
 
-local function autoBuyAurora()
-    if autoTotemPurchaseBusy then return false,"An Aurora purchase is already running" end
-    local amount=math.clamp(math.floor(tonumber(autoAuroraBuyAmount) or 0),0,75)
-    if amount<=0 then return false,"Purchase amount is 0" end
+local function autoBuySpecificTotem(totemName,amount,poiName,fallbackPos)
+    if autoTotemPurchaseBusy then return false,"Pembelian totem lain masih berjalan" end
+    amount=math.clamp(math.floor(tonumber(amount) or 0),0,75)
+    if amount<=0 then return false,"Jumlah beli 0" end
     local char=player.Character
     local humanoid=char and char:FindFirstChildOfClass("Humanoid")
     local root=char and char:FindFirstChild("HumanoidRootPart")
-    if not (char and humanoid and root and humanoid.Health>0) then return false,"Character is not ready" end
-    if humanoid.SeatPart then return false,"Exit the vehicle before automatic purchase" end
+    if not (char and humanoid and root and humanoid.Health>0) then return false,"Karakter belum siap" end
+    local previousSeat=humanoid.SeatPart
+    if previousSeat then humanoid.Sit=false task.wait(0.25) end
     local savedPivot=char:GetPivot()
     autoTotemPurchaseBusy=true
     local ok,reason=withPurchase(function()
-        local model=purchaseInteractable("Aurora Totem")
+        local model=purchaseInteractable(totemName)
         if not model then
-            local seller,sellerError=findVertigoSeller()
+            local seller,sellerError=findTotemSeller(totemName,poiName,fallbackPos)
             if not seller then return false,sellerError end
         end
-        return buyTotem("Aurora Totem",amount)
+        return buyTotem(totemName,amount)
     end)
     if player.Character==char and char.Parent and humanoid.Health>0 then
         pcall(function() player:RequestStreamAroundAsync(savedPivot.Position,4) end)
@@ -7860,94 +9515,152 @@ local function autoBuyAurora()
                 currentRoot.AssemblyLinearVelocity=Vector3.zero
                 currentRoot.AssemblyAngularVelocity=Vector3.zero
             end
+            if previousSeat and previousSeat.Parent then previousSeat:Sit(humanoid) end
         end)
     end
     autoTotemPurchaseBusy=false
     return ok,reason
 end
 
-autoTotemCard:CreateToggle({Name="Auto Totem Cycle",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
+local function autoBuyAurora()
+    return autoBuySpecificTotem("Aurora Totem",autoAuroraBuyAmount,"Vertigo",Vector3.new(-100.7467,-492.9011,1053.5024))
+end
+
+local function autoBuySundial()
+    return autoBuySpecificTotem("Sundial Totem",autoSundialBuyAmount,"Sunstone",Vector3.new(-1148,134,-1075))
+end
+
+autoTotemCard:CreateButton({Name="Pakai Aurora Totem Sekarang",Callback=function()
+    local ok,why=activateTotem("Aurora Totem")
+    autoTotemStatus:SetText(ok and "Auto Totem: Aurora Totem berhasil dipakai!" or ("Auto Totem: "..tostring(why)))
+end})
+autoTotemCard:CreateButton({Name="Pakai Sundial Totem Sekarang",Callback=function()
+    local ok,why=activateTotem("Sundial Totem")
+    autoTotemStatus:SetText(ok and "Auto Totem: Sundial Totem berhasil dipakai!" or ("Auto Totem: "..tostring(why)))
+end})
+
+autoTotemCard:CreateToggle({Name="Auto Aurora + Sundial Cycle",Default=false,Flag="AutoAuroraTotem",Callback=function(on,active)
     if not on then autoTotemStatus:SetText("Auto Totem: OFF") return end
     local lastSundialAttempt=-math.huge
     local lastAuroraAttempt=-math.huge
     local lastPurchaseAttempt=-math.huge
+    local lastSundialBuyAttempt=-math.huge
     local sundialUsedThisDay=false
     local auroraUsedThisNight=false
+    local prevCycle=currentCycle()
     local lastErrorAt=0
-    autoTotemStatus:SetText("Auto Totem: checking inventory and world cycle")
+    autoTotemStatus:SetText("Auto Totem: memantau waktu (Siang/Malam), Aurora & stok totem")
     while active() and alive() do
         local ok,err=pcall(function()
             local auroraCount=ownedTotemCount("Aurora Totem")
             local sundialCount=ownedTotemCount("Sundial Totem")
             local cycle=currentCycle()
-            local night=cycle=="Night"
-            if auroraCount<=5 then
-                if autoAuroraBuyAmount<=0 then
-                    autoTotemStatus:SetText("Auto Totem: "..tostring(auroraCount).." Aurora Totems; purchase amount is 0")
-                elseif os.clock()-lastPurchaseAttempt>=12 then
-                    lastPurchaseAttempt=os.clock()
-                    autoTotemStatus:SetText("Auto Totem: Aurora stock is low; travelling to the Vertigo seller")
-                    local bought,buyReason=autoBuyAurora()
-                    if not bought then
-                        autoTotemStatus:SetText("Auto Totem: purchase retry — "..tostring(buyReason))
-                        return
-                    end
-                    task.wait(0.5)
+            local weather=currentWeather()
+            local night=isNightNow()
+            local auroraOn=auroraIsActive()
+            local spedUp=isTimeSpedUp()
+            autoTotemStockLabel:SetText(string.format("Stok: Aurora %d | Sundial %d | %s (%.1fh) · %s",auroraCount,sundialCount,night and "Night" or "Day",LightingService.ClockTime,auroraOn and "AURORA AKTIF" or weather))
+
+            -- Detect instant Day -> Night transition so Aurora fires immediately!
+            if prevCycle~="Night" and night then
+                auroraUsedThisNight=false
+                lastAuroraAttempt=-math.huge
+            elseif prevCycle=="Night" and not night then
+                sundialUsedThisDay=false
+                lastSundialAttempt=-math.huge
+            end
+            prevCycle=night and "Night" or "Day"
+
+            -- 1. Auto Restock Aurora Totem when low (<= autoAuroraMinStock)
+            if autoAuroraBuyAmount>0 and auroraCount<=autoAuroraMinStock and os.clock()-lastPurchaseAttempt>=12 then
+                lastPurchaseAttempt=os.clock()
+                autoTotemStatus:SetText(string.format("Auto Totem: stok Aurora tinggal %d (<=%d) · beli %d ke Vertigo...",auroraCount,autoAuroraMinStock,autoAuroraBuyAmount))
+                local bought,buyReason=autoBuyAurora()
+                if not bought then
+                    autoTotemStatus:SetText("Auto Totem: gagal beli Aurora — "..tostring(buyReason))
+                else
+                    task.wait(0.4)
                     auroraCount=ownedTotemCount("Aurora Totem")
-                    autoTotemStatus:SetText("Auto Totem: purchased; returned to previous position")
+                    autoTotemStatus:SetText("Auto Totem: berhasil beli Aurora (stok: "..tostring(auroraCount)..") · kembali ke spot")
                 end
             end
+
+            -- 2. Auto Restock Sundial Totem when low (<= 3)
+            if autoBuySundialOn and sundialCount<=3 and os.clock()-lastSundialBuyAttempt>=15 then
+                lastSundialBuyAttempt=os.clock()
+                autoTotemStatus:SetText("Auto Totem: stok Sundial mau habis ("..tostring(sundialCount)..") · beli ke Sunstone...")
+                local bought,buyReason=autoBuySundial()
+                if bought then
+                    task.wait(0.4)
+                    sundialCount=ownedTotemCount("Sundial Totem")
+                    autoTotemStatus:SetText("Auto Totem: berhasil beli Sundial (stok: "..tostring(sundialCount)..")")
+                else
+                    autoTotemStatus:SetText("Auto Totem: beli Sundial tertunda — "..tostring(buyReason))
+                end
+            end
+
+            -- 3. DAYTIME: Use Sundial Totem to skip directly to Night
             if not night then
                 auroraUsedThisNight=false
-                if sundialCount>0 and not sundialUsedThisDay and os.clock()-lastSundialAttempt>=20 then
+                if spedUp then
+                    autoTotemStatus:SetText("Auto Totem: Siang dipercepat (Sundial aktif) · menunggu Malam untuk Aurora...")
+                    return
+                end
+                if isTotemInUse() then
+                    autoTotemStatus:SetText("Auto Totem: menunggu totem lain selesai...")
+                    return
+                end
+                if sundialCount>0 and not sundialUsedThisDay and os.clock()-lastSundialAttempt>=10 then
                     lastSundialAttempt=os.clock()
-                    autoTotemStatus:SetText("Auto Totem: daytime detected; activating Sundial Totem")
+                    autoTotemStatus:SetText("Auto Totem: Siang terdeteksi · mengaktifkan Sundial Totem...")
                     local used,useReason=activateTotem("Sundial Totem")
                     if used then
                         sundialUsedThisDay=true
-                        autoTotemStatus:SetText("Auto Totem: Sundial activated; waiting for Night")
+                        autoTotemStatus:SetText("Auto Totem: Sundial aktif! Menunggu masuk Malam...")
                     else
-                        autoTotemStatus:SetText("Auto Totem: Sundial retry — "..tostring(useReason))
+                        autoTotemStatus:SetText("Auto Totem: coba ulang Sundial — "..tostring(useReason))
                     end
                 elseif sundialCount<=0 then
-                    autoTotemStatus:SetText("Auto Totem: waiting for Night; no Sundial Totem in inventory")
+                    autoTotemStatus:SetText("Auto Totem: Siang · stok Sundial 0, menunggu Malam alami")
                 elseif sundialUsedThisDay then
-                    autoTotemStatus:SetText("Auto Totem: Sundial already used; waiting for Night")
-                else
-                    autoTotemStatus:SetText("Auto Totem: waiting before retrying Sundial")
+                    autoTotemStatus:SetText("Auto Totem: Sundial sudah dipakai · menunggu Malam...")
                 end
                 return
             end
+
+            -- 4. NIGHTTIME: Immediately activate Aurora Totem if Aurora Borealis is not active!
             sundialUsedThisDay=false
-            if auroraIsActive() then
-                autoTotemStatus:SetText("Auto Totem: Aurora Borealis is active; waiting for it to end")
+            if auroraOn then
+                autoTotemStatus:SetText("Auto Totem: Malam · Aurora Borealis AKTIF! (Stok Aurora: "..tostring(auroraCount)..")")
                 return
             end
             if auroraCount<=0 then
-                autoTotemStatus:SetText("Auto Totem: no Aurora Totem available; waiting for inventory/purchase")
+                autoTotemStatus:SetText("Auto Totem: Malam · stok Aurora 0, menunggu restock")
                 return
             end
-            if auroraUsedThisNight then
-                autoTotemStatus:SetText("Auto Totem: Aurora already used this night; waiting for Day")
+            if isTotemInUse() then
+                autoTotemStatus:SetText("Auto Totem: Malam · menunggu giliran totem...")
                 return
             end
-            if os.clock()-lastAuroraAttempt>=12 then
-                lastAuroraAttempt=os.clock()
-                autoTotemStatus:SetText("Auto Totem: Night detected; activating Aurora Totem")
-                local used,useReason=activateTotem("Aurora Totem")
-                if used then
-                    auroraUsedThisNight=true
-                    autoTotemStatus:SetText("Auto Totem: Aurora Totem activated")
-                else
-                    autoTotemStatus:SetText("Auto Totem: Aurora retry — "..tostring(useReason))
+            if not auroraUsedThisNight or os.clock()-lastAuroraAttempt>=15 then
+                if os.clock()-lastAuroraAttempt>=5 then
+                    lastAuroraAttempt=os.clock()
+                    autoTotemStatus:SetText("Auto Totem: Malam terdeteksi! Langsung mengaktifkan Aurora Totem...")
+                    local used,useReason=activateTotem("Aurora Totem")
+                    if used then
+                        auroraUsedThisNight=true
+                        autoTotemStatus:SetText("Auto Totem: Aurora Totem AKTIF di Malam hari!")
+                    else
+                        autoTotemStatus:SetText("Auto Totem: coba ulang Aurora — "..tostring(useReason))
+                    end
                 end
             end
         end)
         if not ok then
-            autoTotemStatus:SetText("Auto Totem: retrying after error")
+            autoTotemStatus:SetText("Auto Totem: retry error — "..tostring(err))
             if os.clock()-lastErrorAt>20 then lastErrorAt=os.clock() warn("[SN] Auto Totem retrying: "..tostring(err)) end
         end
-        for _=1,12 do if not (active() and alive()) then break end task.wait(0.25) end
+        task.wait(0.45)
     end
     autoTotemStatus:SetText("Auto Totem: OFF")
 end})
@@ -9516,10 +11229,10 @@ local function ownedEventBoats()
 end
 local boatDropdown=eventTab:CreateDropdown({Name="Pilih Kapal Milik Sendiri",Options=ownedEventBoats(),Default="Auto",Flag="EventBoat",Callback=function(name) selectedEventBoat=name end})
 eventTab:CreateButton({Name="Refresh Kapal Milik Sendiri",Callback=function() boatDropdown:Refresh(ownedEventBoats(),true) end})
-local function spawnFreeBoat()
+local function spawnFreeBoat(forceSpawn,preferMoosewood)
     if not (boatPhysics and boatSpawnRF) then return false,"sistem kapal belum tersedia" end
     local boat=ownBoat()
-    if boat and (selectedEventBoat=="Auto" or boat.Instance.Name==selectedEventBoat) then eventBoat=boat.Instance return true end
+    if not forceSpawn and boat and (selectedEventBoat=="Auto" or boat.Instance.Name==selectedEventBoat) then eventBoat=boat.Instance return true end
     local c=player.Character
     local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
     local h=c and c:FindFirstChildOfClass("Humanoid")
@@ -9528,14 +11241,24 @@ local function spawnFreeBoat()
     if h.SeatPart then return false,"kursi belum terlepas" end
     local nearest: BasePart? = nil
     local range = math.huge
-    for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
-        if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
-            local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
-            if part and part:IsA("BasePart") then
-                local distance=(root.Position-part.Position).Magnitude
-                if not nearest or distance<range then nearest=part range=distance end
+    local function scanShipwright()
+        nearest=nil range=math.huge
+        for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
+            if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
+                local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
+                if part and part:IsA("BasePart") then
+                    local distance=(root.Position-part.Position).Magnitude
+                    if not nearest or distance<range then nearest=part range=distance end
+                end
             end
         end
+    end
+    scanShipwright()
+    if not nearest and preferMoosewood then
+        pcall(function() player:RequestStreamAroundAsync(root.Position,5) end)
+        pcall(function() player:RequestStreamAroundAsync(Vector3.new(360,135,250),5) end)
+        local deadline=os.clock()+3
+        repeat task.wait(0.2) scanShipwright() until nearest or not alive() or os.clock()>=deadline
     end
     if not nearest then
         local travel=getgenv().SNHubTeleportPlace
@@ -9543,18 +11266,17 @@ local function spawnFreeBoat()
             local moved=travel("Moosewood")
             if moved then
                 task.wait(0.5)
-                for _,npc in ipairs(workspace.world.npcs:GetDescendants()) do
-                    if npc:IsA("Model") and string.find(string.lower(npc.Name),"shipwright",1,true) then
-                        local part=npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart",true)
-                        if part and part:IsA("BasePart") then nearest=part range=(root.Position-part.Position).Magnitude break end
-                    end
-                end
+                scanShipwright()
             end
         end
     end
     if not nearest then return false,"Shipwright belum termuat setelah perjalanan ke Moosewood" end
-    if range>20 then
-        local moved,why=teleportTo(nearest.Position+Vector3.new(4,0,0))
+    if range>16 then
+        local moved,why=false,"gagal mendekati Shipwright"
+        for _,off in ipairs({Vector3.new(4,0,0),Vector3.new(-4,0,0),Vector3.new(0,0,4),Vector3.new(0,0,-4),Vector3.new(3,0,3),Vector3.new(-3,0,-3),Vector3.new(0,0,0)}) do
+            moved,why=teleportTo(nearest.Position+off,nearest.Position.Y-15)
+            if moved then break end
+        end
         if not moved then return false,why end
         task.wait(0.3)
     end
@@ -9576,6 +11298,11 @@ local function spawnFreeBoat()
             end
         end
     end
+    if not chosen then
+        for _,entry in ipairs(inventory:GetChildren()) do
+            if vesselCatalog[entry.Name] then chosen=entry.Name break end
+        end
+    end
     if not chosen then return false,"belum ada kapal milik sendiri yang bisa dipakai" end
     local response,detail=boatSpawnRF:InvokeServer(chosen)
     if response==false then return false,"spawn ditolak: "..tostring(detail) end
@@ -9593,18 +11320,28 @@ local function boardBoat()
     local root=(c and c:FindFirstChild("HumanoidRootPart")) :: BasePart?
     local seat=boat and boat.VehicleSeat
     if not (boat and h and root and root:IsA("BasePart") and seat) then return false,"kapal atau kursi belum siap" end
-    if h.SeatPart==seat then return true end
-    if h.SeatPart then return false,"sedang duduk di kendaraan lain" end
-    if seat.Occupant and seat.Occupant~=h then return false,"kursi pengemudi terisi" end
-    local started=os.clock()
-    while alive() and os.clock()-started<5 and seat.Occupant~=h do
-        c:PivotTo(seat.CFrame*CFrame.new(0,2,0))
-        root.AssemblyLinearVelocity=Vector3.zero
-        seat:Sit(h)
-        task.wait(0.2)
+    if h.SeatPart~=seat then
+        if h.SeatPart then return false,"sedang duduk di kendaraan lain" end
+        if seat.Occupant and seat.Occupant~=h then return false,"kursi pengemudi terisi" end
+        local started=os.clock()
+        while alive() and os.clock()-started<6 and seat.Occupant~=h and h.SeatPart~=seat do
+            c:PivotTo(seat.CFrame*CFrame.new(0,2,0))
+            root.AssemblyLinearVelocity=Vector3.zero
+            if boat.SitPrompt and boat.SitPrompt:IsA("ProximityPrompt") then
+                pcall(activatePrompt,boat.SitPrompt)
+                if fireproximityprompt then pcall(fireproximityprompt,boat.SitPrompt) end
+            end
+            if seat.Disabled then pcall(function() seat.Disabled=false end) end
+            pcall(function() seat:Sit(h) end)
+            task.wait(0.25)
+        end
     end
-    if h.SeatPart==seat then return true end
-    return false,"duduk di kapal belum dikonfirmasi server"
+    if h.SeatPart~=seat then return false,"duduk di kapal belum dikonfirmasi server" end
+    local ownerDeadline=os.clock()+4
+    while alive() and boat.Base and not hasNetworkOwnership(boat.Base) and os.clock()<ownerDeadline do
+        task.wait(0.1)
+    end
+    return true
 end
 local function teleportBoatToZone(zone)
     if os.clock()-lastBoatTeleport<0.1 then return true end
@@ -9614,30 +11351,81 @@ local function teleportBoatToZone(zone)
     local seat=boat and boat.VehicleSeat
     local base=boat and boat.Base
     if not (boat and h and base and seat and h.SeatPart==seat and seat.Occupant==h) then return false,"kursi kapal terlepas" end
+    local ownDeadline=os.clock()+4
+    while alive() and not hasNetworkOwnership(base) and os.clock()<ownDeadline do task.wait(0.1) end
     if not hasNetworkOwnership(base) then return false,"kendali fisik kapal belum diberikan server atau executor tidak menyediakan pemeriksaan ownership" end
-    if boatWaterOffset==nil then
-        local params=RaycastParams.new()
-        params.FilterType=Enum.RaycastFilterType.Include
-        params.FilterDescendantsInstances={workspace.Terrain}
-        params.IgnoreWater=false
-        local hit=workspace:Raycast(base.Position+Vector3.new(20,25,0),Vector3.new(0,-100,0),params)
-        if not hit or hit.Material~=Enum.Material.Water then return false,"permukaan air kapal belum terdeteksi" end
-        boatWaterOffset=boat.Instance:GetPivot().Position.Y-hit.Position.Y
+    local waterParts={workspace.Terrain}
+    for _,part in ipairs(CollectionService:GetTagged("PartWater")) do
+        if part:IsA("BasePart") and part:IsDescendantOf(workspace) then table.insert(waterParts,part) end
     end
-    local waterTop=zone.Position.Y+zone.Size.Y/2
+    local wParams=RaycastParams.new()
+    wParams.FilterType=Enum.RaycastFilterType.Include
+    wParams.FilterDescendantsInstances=waterParts
+    wParams.IgnoreWater=false
+    if boatWaterOffset==nil then
+        for _,off in ipairs({Vector3.zero,Vector3.new(12,0,0),Vector3.new(-12,0,0),Vector3.new(0,0,12),Vector3.new(0,0,-12),Vector3.new(20,0,0),Vector3.new(-20,0,0)}) do
+            local hit=workspace:Raycast(base.Position+off+Vector3.new(0,25,0),Vector3.new(0,-100,0),wParams)
+            if hit and (hit.Material==Enum.Material.Water or CollectionService:HasTag(hit.Instance,"PartWater")) then
+                boatWaterOffset=boat.Instance:GetPivot().Position.Y-hit.Position.Y
+                break
+            end
+        end
+        if boatWaterOffset==nil then
+            boatWaterOffset=boat.PlanePart and (boat.Instance:GetPivot().Position.Y-boat.PlanePart.Position.Y) or 0.2
+        end
+    end
+    local isSpec=type(zone)=="table"
+    local targetX,waterTop,targetZ,lookPos
+    if isSpec and typeof(zone.WaterPos)=="Vector3" then
+        targetX,waterTop,targetZ=zone.WaterPos.X,zone.WaterPos.Y,zone.WaterPos.Z
+        lookPos=typeof(zone.LookPos)=="Vector3" and zone.LookPos or nil
+    else
+        local zPos=zone.Position
+        local zSize=zone.Size
+        targetX,waterTop,targetZ=zPos.X,zPos.Y+zSize.Y/2,zPos.Z
+    end
+    local targetVec=Vector3.new(targetX,waterTop,targetZ)
+    local farMove=(boat.Instance:GetPivot().Position-targetVec).Magnitude>150
+    if farMove then
+        pcall(function() player:RequestStreamAroundAsync(targetVec,6) end)
+        task.wait(0.45)
+        -- Re-probe real water surface after destination streams in so elevation is millimeter-exact!
+        local exactHit=workspace:Raycast(Vector3.new(targetX,waterTop+12,targetZ),Vector3.new(0,-45,0),wParams)
+        if exactHit and (exactHit.Material==Enum.Material.Water or CollectionService:HasTag(exactHit.Instance,"PartWater")) then
+            waterTop=exactHit.Position.Y
+        end
+    end
     local previous=boat.Instance:GetPivot()
-    local _,yaw=previous:ToOrientation()
-    local target=CFrame.new(zone.Position.X,waterTop+boatWaterOffset,zone.Position.Z)*CFrame.Angles(0,yaw,0)
+    local destPos=Vector3.new(targetX,waterTop+boatWaterOffset,targetZ)
+    local target
+    if lookPos and ((lookPos-Vector3.new(targetX,lookPos.Y,targetZ)).Magnitude>1) then
+        target=CFrame.lookAt(destPos,Vector3.new(lookPos.X,destPos.Y,lookPos.Z))
+    else
+        local _,yaw=previous:ToOrientation()
+        target=CFrame.new(destPos)*CFrame.Angles(0,yaw,0)
+    end
     local r=rod()
     local b=r and r:FindFirstChild("bobber")
     local moveBobber=b and b:IsA("BasePart") and hasNetworkOwnership(b)
     local bobberTarget=moveBobber and target*previous:ToObjectSpace(b.CFrame)
-    boatPhysics.currentSpeed=0
-    boatPhysics.currentVerticalSpeed=0
-    stopBoat()
-    boat.Instance:PivotTo(target)
-    for _,part in ipairs(boat.Instance:GetDescendants()) do
-        if part:IsA("BasePart") then part.AssemblyLinearVelocity=Vector3.zero part.AssemblyAngularVelocity=Vector3.zero end
+    local function applyBoatPlacement()
+        boatPhysics.currentSpeed=0
+        boatPhysics.currentVerticalSpeed=0
+        stopBoat()
+        boat.Instance:PivotTo(target)
+        if boat.PlanePart then
+            boat.PlanePart.CFrame=CFrame.new(targetX,waterTop+0.1,targetZ)*boat.PlanePart.CFrame.Rotation
+        end
+        for _,part in ipairs(boat.Instance:GetDescendants()) do
+            if part:IsA("BasePart") then part.AssemblyLinearVelocity=Vector3.zero part.AssemblyAngularVelocity=Vector3.zero end
+        end
+    end
+    applyBoatPlacement()
+    if farMove then
+        task.wait(0.35)
+        if alive() and boat.Instance and boat.Instance.Parent then
+            applyBoatPlacement()
+        end
     end
     if moveBobber and b.Parent then
         b.CFrame=bobberTarget
@@ -9760,6 +11548,51 @@ getgenv().SNHubSelectEvent=function(name) selectedEvent=name eventDropdown:Set(n
 getgenv().SNHubSpawnBoat=function() return withPurchase(spawnFreeBoat) end
 getgenv().SNHubBoardBoat=boardBoat
 getgenv().SNHubTeleportBoat=teleportBoatToZone
+getgenv().SNHubMasteryRoute=function(zone)
+    local isSpec=type(zone)=="table" and typeof(zone.WaterPos)=="Vector3"
+    if not isSpec and not (typeof(zone)=="Instance" and zone:IsA("BasePart")) then return false,"zona air tidak valid" end
+    local targetVec=isSpec and zone.WaterPos or Vector3.new(zone.Position.X,zone.Position.Y+zone.Size.Y/2,zone.Position.Z)
+    local zSize=isSpec and typeof(zone.Size)=="Vector3" and zone.Size or (typeof(zone)=="Instance" and zone.Size or Vector3.new(80,12,80))
+    -- If already seated in our own boat right on the target water zone, re-center cleanly without re-spawning
+    local curBoat=ownBoat()
+    local curHum=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+    if curBoat and curHum and curBoat.VehicleSeat and curHum.SeatPart==curBoat.VehicleSeat then
+        local bPos=curBoat.Instance:GetPivot().Position
+        local distXZ=((bPos-targetVec)*Vector3.new(1,0,1)).Magnitude
+        local radius=math.max(35,math.min(zSize.X,zSize.Z)*0.4)
+        if distXZ<=radius and math.abs(bPos.Y-targetVec.Y)<=16 then
+            lastBoatTeleport=0
+            return teleportBoatToZone(zone)
+        end
+    end
+    -- Always travel to Moosewood Shipwright NPC -> spawn owned boat -> board -> TP boat onto target water zone!
+    local travel=getgenv().SNHubTeleportPlace
+    if type(travel)~="function" then return false,"teleport Moosewood belum siap" end
+    if curHum and curHum.SeatPart then curHum.Sit=false task.wait(0.25) end
+    local moved,moveReason=travel("Moosewood")
+    if not moved then return false,moveReason or "gagal menuju Moosewood" end
+    pcall(function() player:RequestStreamAroundAsync(Vector3.new(360,135,250),5) end)
+    task.wait(0.45)
+    local spawned,spawnReason=withPurchase(function() return spawnFreeBoat(true,true) end)
+    if not spawned then return false,spawnReason or "gagal spawn kapal milik sendiri di Moosewood" end
+    local boarded,boardReason=boardBoat()
+    if not boarded then return false,boardReason or "gagal naik kapal" end
+    boatWaterOffset=nil
+    lastBoatTeleport=0
+    return teleportBoatToZone(zone)
+end
+getgenv().SNHubKeepMasteryBoat=function(targetSpec)
+    if type(targetSpec)~="table" or typeof(targetSpec.WaterPos)~="Vector3" then return end
+    local curBoat=ownBoat()
+    local curHum=player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+    if not (curBoat and curHum and curBoat.VehicleSeat and curHum.SeatPart==curBoat.VehicleSeat) then return end
+    local bPos=curBoat.Instance:GetPivot().Position
+    local distXZ=((bPos-targetSpec.WaterPos)*Vector3.new(1,0,1)).Magnitude
+    if distXZ>55 or math.abs(bPos.Y-targetSpec.WaterPos.Y)>18 then
+        lastBoatTeleport=0
+        pcall(teleportBoatToZone,targetSpec)
+    end
+end
 getgenv().SNHubRodQuestPlan=rodQuestPlan
 getgenv().SNHubSelectBoat=function(name) selectedEventBoat=name boatDropdown:Set(name,true) end
 -- Survival reuses the same owned-boat inventory and seat checks as Events.
